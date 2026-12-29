@@ -5,6 +5,7 @@ import { createDocument, createDraft, deleteAllDrafts, deleteDraft, deleteLoop }
 import { holdSnapshotWrites, releaseSnapshotWrites } from './snapshot-write-gate'
 import { clearSessionCaches, holdIssueWrites } from './session-cache-registry'
 import { SnapshotUnconfirmedError } from './snapshot-write-gate'
+import { pausePaging } from './read-retry'
 import { startupRetryDelay } from './startup'
 
 const busy = (retryAfter?: string) => new Response(JSON.stringify({ error: 'busy' }), { status: 503, headers: retryAfter ? { 'Retry-After': retryAfter } : {} })
@@ -37,6 +38,29 @@ describe('requestRetryingBusy', () => {
     await vi.advanceTimersByTimeAsync(5000)
     await rejected
     expect(send).toHaveBeenCalledOnce()
+  })
+
+  it('retries the same GET cursor after the full 429 delay', async () => {
+    const url = '/api/notifications?limit=50&cursor=next'
+    const send = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'Retry-After': '590' } })).mockResolvedValueOnce(ok({ items: [2] }))
+    const result = request(url).catch(error => error)
+    await vi.advanceTimersByTimeAsync(589999)
+    expect(send).toHaveBeenCalledOnce()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await result).toEqual({ items: [2] })
+    expect(send.mock.calls.map(([path]) => path)).toEqual([url, url])
+  })
+
+  it('keeps a paging deadline when the list scrolls', async () => {
+    const resume = vi.fn()
+    const error = Object.assign(new ApiError('busy', 429), { retryAfterMs: 8000 })
+    const pending = pausePaging(undefined, 'body', error).then(resume)
+    document.body.dispatchEvent(new Event('scroll'))
+    await vi.advanceTimersByTimeAsync(7999)
+    expect(resume).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    await pending
+    expect(resume).toHaveBeenCalledOnce()
   })
 
   it('waits the Retry-After the server names and tries again', async () => {

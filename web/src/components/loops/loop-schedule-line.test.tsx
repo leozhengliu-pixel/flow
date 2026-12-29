@@ -48,3 +48,12 @@ describe('loop page schedule line', () => {
     expect(sentence.querySelector('.loops-weekday')?.textContent?.trim().length).toBeGreaterThan(1)
   })
 })
+
+it.each([
+  [1, ['mon'], '每周一'],
+  [2, ['mon', 'fri'], '每 2 周的周一、周五'],
+] as const)('reads a Chinese schedule in date and weekday order every %i week(s)', (interval, weekdays, cadence) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  const { sentence } = scheduleSegments({ startDate: '2027-01-04', interval, unit: 'week', time: '09:00', weekdays })
+  expect(sentence).toHaveTextContent(`从 2027 年 1 月 4 日起，${cadence} 09:00`)
+})

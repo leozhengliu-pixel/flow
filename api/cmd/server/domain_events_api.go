@@ -9,11 +9,6 @@ import (
 	"flow/api/internal/store"
 )
 
-const (
-	defaultEventPageSize = 100
-	maxEventPageSize     = 500
-)
-
 // events lists the domain events the requesting workspace recorded for one
 // aggregate, for workspace administrators (adminOnlyRequest). Aggregate IDs
 // repeat across workspaces, so events are matched on the recording workspace
@@ -27,9 +22,9 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 	}
 	limit, err := strconv.Atoi(r.URL.Query().Get("limit"))
 	if err != nil || limit < 1 {
-		limit = defaultEventPageSize
+		limit = maxPageSize
 	}
-	limit = min(limit, maxEventPageSize)
+	limit = listPageSize(r, limit)
 	workspaceID, err := s.store.WorkspaceIDForKey(r.Context(), workspaceKey(r))
 	if errors.Is(err, store.ErrAuthForbidden) {
 		writeError(w, http.StatusNotFound, "workspace not found")

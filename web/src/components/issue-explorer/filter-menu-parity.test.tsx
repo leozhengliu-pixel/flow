@@ -1,3 +1,6 @@
+import { loadStyleRules, testLocalizedStyle } from '@/test/localized-styles'
+import panelStyles from './saved-view-panels.module.css'
+import { SavedViewDetailsPanel } from './saved-view-panels'
 import * as dropdown from '@radix-ui/react-dropdown-menu'
 vi.mock('@radix-ui/react-dropdown-menu', async load => ({ ...await load<typeof dropdown>() }))
 import { fireEvent, render, screen, within } from '@testing-library/react'
@@ -182,4 +185,40 @@ it('keeps view options idle and uses the new permissions and latest action on fi
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Duplicate…' }))
     expect(current).toHaveBeenCalledOnce()
   } finally { root.mockRestore() }
+})
+
+testLocalizedStyle('inline saved view menu', t => {
+  const data = makeBootstrap()
+  const menu = <SavedViewMenu view={view} users={users} teams={teams} onEdit={vi.fn()} onDuplicate={vi.fn()} onUpdate={vi.fn()} onSetSubscriptionEvents={vi.fn()} onCopy={vi.fn()} onExport={vi.fn()} onDelete={vi.fn()}/>
+  render(<I18nProvider><SavedViewDetailsPanel inline favorite={false} menu={menu} onClose={vi.fn()} onSummaryItemSelect={vi.fn()}
+    onToggleFavorite={vi.fn()} rows={[]} users={users} viewerId={data.viewer.id} view={view} workspace={data.workspace}/></I18nProvider>)
+  loadStyleRules('components/issue-explorer/saved-view-panels.module', '.identityCard', panelStyles)
+  const button = screen.getByLabelText(t('Issue view options'))
+  expect(getComputedStyle(button).width).toBe('24px')
+  expect(getComputedStyle(button).marginLeft).toBe('4px')
+})
+
+it.each(['click', 'Enter', ' ', 'ArrowDown', 'mouse', 'touch', 'pen'])('opens saved view options on first %s and uses the current copy action', async input => {
+  const old = vi.fn(), current = vi.fn()
+  const menu = (copy: () => void) => <I18nProvider><SavedViewMenu view={view}
+    onCopy={copy} onEdit={vi.fn()} onDelete={vi.fn()}/></I18nProvider>
+  const page = render(menu(old), { reactStrictMode: true })
+  const trigger = screen.getByRole('button', { name: 'Issue view options' })
+  expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  page.rerender(menu(current))
+  if (input === 'click') fireEvent.click(trigger, { detail: 0 })
+  else if (input === 'mouse' || input === 'touch' || input === 'pen') {
+    fireEvent.pointerDown(trigger, { pointerType: input, button: 0 })
+    const opened = screen.getByRole('menu')
+    fireEvent.pointerUp(trigger, { pointerType: input, button: 0 })
+    fireEvent.click(trigger, { detail: input === 'mouse' ? 1 : 0 })
+    expect(screen.getByRole('menu')).toBe(opened)
+  } else {
+    trigger.focus()
+    fireEvent.keyDown(trigger, { key: input })
+  }
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  fireEvent.click(screen.getByRole('menuitem', { name: /Copy link/ }))
+  expect(current).toHaveBeenCalledOnce()
+  expect(old).not.toHaveBeenCalled()
 })

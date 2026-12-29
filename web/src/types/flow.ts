@@ -2365,6 +2365,7 @@ export interface ImportJob {
   status: "mapping" | "running" | "completed" | "failed" | "cancelled";
   headers: string[];
   rows?: Record<string, string>[];
+  rowsTotal?: number;
   mapping?: Record<string, string>;
   imported: number;
   errors: string[];
@@ -2372,7 +2373,6 @@ export interface ImportJob {
   updatedAt: string;
   progress?: number;
   error?: string;
-  rowsTotal?: number;
   suggestedRows?: number;
   retryCount?: number;
   teamId?: UUID;

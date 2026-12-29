@@ -24,6 +24,7 @@ import styles from './notification-row.module.css'
 import './inbox-date-control.css'
 import { GridLoader } from '@/components/ui/grid-loader'
 import { AvatarImage } from '@/components/ui/user-avatar'
+import { workflowStateName } from '@/lib/team-workflow'
 import { useOptionalTranslate } from '@/i18n/i18n'
 import { parseNaturalDateInput } from '@/lib/natural-date'
 import { resolveSnoozeDate, snoozePresetItems } from './snooze-presets'
@@ -77,6 +78,7 @@ export interface InboxNotificationRowProps {
 export function InboxNotificationRow(props: InboxNotificationRowProps) {
   const { notification, active = false, selected = false, disabled = false, pending = false } = props
   const t = useOptionalTranslate()
+  const stateName = notification.issueState && workflowStateName(notification.issueState, t)
   const rowRef = useRef<HTMLDivElement>(null)
   const [keyboardSnoozeOpen, setKeyboardSnoozeOpen] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -189,11 +191,11 @@ export function InboxNotificationRow(props: InboxNotificationRowProps) {
               <div className="flow-inbox-row__inner">
                 <ActorVisual notification={notification} />
                 <div className="flow-inbox-row__content">
-                  <div className="flow-inbox-row__headline" title={notification.title}>
+                  <div className="flow-inbox-row__headline" data-i18n-ignore-attributes title={notification.title}>
                     <span className="flow-inbox-row__unread-dot" aria-hidden="true" data-visible={!notification.read || undefined} />
                     {notification.identifier ? <span className="flow-inbox-row__identifier">{notification.identifier}</span> : null}
-                    <span className="flow-inbox-row__title">{notification.title}</span>
-                    {notification.issueState ? <span aria-label={notification.issueState.name} className="flow-inbox-row__issue-state" title={notification.issueState.name}><StatusIcon size={14} state={notification.issueState} /></span> : notification.reviewStatus ? <span aria-label={`Review ${notification.reviewStatus}`} className="flow-inbox-row__issue-state is-review" title={`Review ${notification.reviewStatus}`}><ReviewStatusIcon status={notification.reviewStatus} /></span> : null}
+                    <span className="flow-inbox-row__title" data-i18n-ignore>{notification.title}</span>
+                    {notification.issueState ? <span data-i18n-ignore aria-label={stateName} className="flow-inbox-row__issue-state" title={stateName}><StatusIcon size={14} state={notification.issueState} /></span> : notification.reviewStatus ? <span aria-label={`Review ${notification.reviewStatus}`} className="flow-inbox-row__issue-state is-review" title={`Review ${notification.reviewStatus}`}><ReviewStatusIcon status={notification.reviewStatus} /></span> : null}
                   </div>
                   <div className="flow-inbox-row__summary">
                     <span className="flow-inbox-row__body">{markdownPlainText(notification.body)}</span>
@@ -296,7 +298,7 @@ function ActorVisual({ notification }: { notification: InboxNotificationRowData 
   }
   return (
     <div className="flow-inbox-row__actor">
-      <span className="flow-inbox-row__avatar-frame">
+      <span className="flow-inbox-row__avatar-frame" data-i18n-ignore>
         {notification.actorAvatarUrl ? (
           <AvatarImage className="flow-inbox-row__avatar" src={notification.actorAvatarUrl} alt="" aria-label={notification.actor} />
         ) : (

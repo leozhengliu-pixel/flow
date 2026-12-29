@@ -1,7 +1,7 @@
 /**
  * Rate-limit state read from the `X-RateLimit-*`, `X-Complexity` and
  * `Retry-After` response headers. Fields are omitted when the server did not
- * send the header (browser sessions are exempt, for example).
+ * send the header.
  */
 export interface RateLimitInfo {
   /** Requests allowed per hour for this credential. */
@@ -9,6 +9,12 @@ export interface RateLimitInfo {
   requestsRemaining?: number
   /** When the request bucket is full again. */
   requestsResetAt?: Date
+  /** Page and row points per window. Sent only on an opt-in list 429. */
+  listLimit?: number
+  /** Zero on a list refusal. */
+  listRemaining?: number
+  /** End of the fixed list window, converted from UTC epoch milliseconds. */
+  listResetAt?: Date
   /** Complexity points this request cost (`X-Complexity`). */
   complexity?: number
   complexityLimit?: number
@@ -54,6 +60,9 @@ export function parseRateLimit(headers: HeadersLike, now: number = Date.now()): 
     requestsLimit: integer(headers, 'X-RateLimit-Requests-Limit'),
     requestsRemaining: integer(headers, 'X-RateLimit-Requests-Remaining'),
     requestsResetAt: epoch(headers, 'X-RateLimit-Requests-Reset'),
+    listLimit: integer(headers, 'X-RateLimit-List-Limit'),
+    listRemaining: integer(headers, 'X-RateLimit-List-Remaining'),
+    listResetAt: epoch(headers, 'X-RateLimit-List-Reset'),
     complexity: integer(headers, 'X-Complexity'),
     complexityLimit: integer(headers, 'X-RateLimit-Complexity-Limit'),
     complexityRemaining: integer(headers, 'X-RateLimit-Complexity-Remaining'),

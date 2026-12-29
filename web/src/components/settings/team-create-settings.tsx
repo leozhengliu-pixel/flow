@@ -214,6 +214,7 @@ export function TeamCreateSettings({
             className={`team-create-inline-row team-create-parent-row${parentError ? " has-error" : ""}`}
           >
             <SettingsSelect
+              className="settings-select team-create-parent"
               label={t("Set parent team")}
               align="end"
               placeholder={t("No parent team")}
@@ -237,6 +238,7 @@ export function TeamCreateSettings({
         >
           <SettingsRow title={t("Team access")} className="team-create-stack-row">
             <SettingsSelect
+              className="settings-select team-create-access"
               label={t("Team access")}
               align="start"
               nativeSuffix={false}

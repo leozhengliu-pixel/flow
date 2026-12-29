@@ -37,14 +37,18 @@ func TestChatHistoryPageDifferential(t *testing.T) {
 		return item
 	}
 	insertChatHistory(t, f, 205, session)
-	first := compareChatPage(t, view, ws, owner, domain.AgentSession{}, 200, true)
-	if first[0].ID != "chat-202" || first[199].ID != "chat-003" || len(first[2].Feedback) != 1 || first[2].Messages[0].Content != "inline" {
+	first := compareChatPage(t, view, ws, owner, domain.AgentSession{}, 100, true)
+	if first[0].ID != "chat-202" || first[99].ID != "chat-103" || len(first[2].Feedback) != 1 || first[2].Messages[0].Content != "inline" {
 		t.Fatal("unexpected tie order or inline chat")
 	}
 	for _, item := range first[:2] {
 		if !item.MessagesOmitted || len(item.Messages) != 0 || item.Feedback != nil {
 			t.Fatalf("unexpected transcript or feedback in %s", item.ID)
 		}
+	}
+	second := compareChatPage(t, view, ws, owner, first[99], 100, true)
+	if second[0].ID != "chat-102" || second[99].ID != "chat-003" {
+		t.Fatal("unexpected tie order across pages")
 	}
 	// A fresh page must see the change to the previous lookahead.
 	moved := session(2)
@@ -53,7 +57,7 @@ func TestChatHistoryPageDifferential(t *testing.T) {
 		[]byte(mustMarshal(t, moved)), ws, moved.ID); err != nil {
 		t.Fatal(err)
 	}
-	last := compareChatPage(t, view, ws, owner, first[199], 2, false)
+	last := compareChatPage(t, view, ws, owner, second[99], 2, false)
 	if last[0].ID != "chat-001" || last[1].ID != "chat-000" {
 		t.Fatal("unexpected sessions after cursor")
 	}

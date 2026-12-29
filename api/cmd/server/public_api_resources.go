@@ -1191,10 +1191,7 @@ func (s *server) tryBoundedResourceConnection(w http.ResponseWriter, r *http.Req
 		}
 	}()
 	total, start, eligible, sequence := 0, 0, 0, 0
-	var labelOccurrences *pageOccurrences
-	if kind == "labels" {
-		labelOccurrences = newPageOccurrences(args)
-	}
+	occurrences := newPageOccurrences(args)
 	selectValue := func(value *store.ResourceDirectoryValue, snippet string, terms []string) error {
 		if kind == "projectMilestones" && value.Token.Child < 0 || !coarse(value) {
 			return nil
@@ -1206,9 +1203,7 @@ func (s *server) tryBoundedResourceConnection(w http.ResponseWriter, r *http.Req
 		if !matchesFilter(item, filter, fields) {
 			return nil
 		}
-		if labelOccurrences != nil {
-			sortKey = labelOccurrences.atBoundary(sortKey)
-		}
+		sortKey = occurrences.atBoundary(sortKey)
 		total++
 		if args.After != nil && comparePageKeys(sortKey, args.After.afterKey()) <= 0 {
 			start++
@@ -1236,13 +1231,11 @@ func (s *server) tryBoundedResourceConnection(w http.ResponseWriter, r *http.Req
 		if len(winners) == args.Size && (!args.Backward && index == len(winners) || args.Backward && index == 0) {
 			return nil
 		}
-		if labelOccurrences != nil {
-			var previous pageKey
-			if index > 0 {
-				previous = winners[index-1].key
-			}
-			candidate.key = candidate.key.afterOccurrence(previous)
+		var previous pageKey
+		if index > 0 {
+			previous = winners[index-1].key
 		}
+		candidate.key = candidate.key.afterOccurrence(previous)
 		release, err := read.RetainSelection(ctx, uint64(len(sortKey.ID))*8+1024)
 		if err != nil {
 			return err

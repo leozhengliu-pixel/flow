@@ -157,6 +157,7 @@ type Probe = {
   historyStatus?: number
   recordReply?: Promise<Response>
   historyReply?: Promise<Response>
+  suggestionReply?: (latest: Comment) => Promise<Response>
   many?: boolean
   previewCycles?: boolean
   holdClosed?: Promise<number>
@@ -358,7 +359,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
       return Response.json({ comments, activities, commentsCursor: probe.older && 'more' })
     }
     if (path === graph && probe.failGraph) return Response.json({}, { status: 404 })
-    if (path === actions) return Response.json([])
+    if (path === actions) return probe.suggestionReply?.(comments.at(-1)!) ?? Response.json([])
     if (url === badge) return Response.json({ unreadCount })
     if (path === '/api/notifications/state') return Response.json({ revision: '0', unreadCount: 0, invalidated: false })
     if (path === graph) return Response.json({ cycleId: cycle.id, truncated: probe.truncatedGraph, summary: { scope: 3, completed: 0, started: issue.state.id === started.id ? 2 : 1 },
@@ -2839,6 +2840,35 @@ async function openDiscussion(page: typeof historyPages[number], initial: Commen
   expect(document.querySelector('.comment-card')).toHaveTextContent(initial.body)
   return opened
 }
+
+it('shares suggestion reads across twenty live comments with 500 ms replies', async () => {
+  const { comments, send, reads, history, actions } = await openDiscussion('issue', firstComment, {
+    suggestionReply: async comment => {
+      await new Promise(resolve => setTimeout(resolve, 500))
+      return Response.json([{ id: comment.id, issueId: 'issue-1', commentId: comment.id, targetUserId: viewer.id,
+        status: 'pending', action: 'priority', arguments: { priority: 1 }, createdAt: comment.createdAt }])
+    },
+  })
+  await advance(500)
+  expect(screen.getByText('Set priority to Urgent')).toBeVisible()
+  const initial = reads(actions), before = reads(history)
+  for (let n = 1; n <= 20; n++) {
+    if (n > 1) await advance(420)
+    const comment = { ...firstComment, id: String(n), body: `Incoming ${n}`, createdAt: new Date().toISOString() }
+    comments.push(comment)
+    send('comment.created', { entity: makeIssue(), commentId: comment.id })
+    await advance(80)
+    expect(document.getElementById('comment-' + n)).toHaveTextContent(comment.body)
+  }
+  const last = document.getElementById('comment-20')!
+  for (let elapsed = 0; elapsed < 3000 && !last.querySelector('.comment-suggested-actions'); elapsed += 100) await advance(100)
+  expect(within(last).getByText('Set priority to Urgent')).toBeVisible()
+  const count = reads(actions)
+  await advance(7500)
+  expect(reads(history) - before).toBe(20)
+  expect(reads(actions)).toBe(count)
+  expect(count - initial).toBeLessThanOrEqual(6)
+})
 
 it.each(historyPages.flatMap(page => ['edit', 'reaction', 'resolve', 'delete'].map(action => ({ page, action }))))(
   'keeps a saved $action across an earlier history read on the $page', async ({ page, action }) => {

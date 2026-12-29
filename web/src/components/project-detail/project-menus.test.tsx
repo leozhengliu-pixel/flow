@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -106,6 +106,24 @@ describe('project properties menus', () => {
 })
 
 describe('project header menu', () => {
+  it('filters project actions by typing immediately after a standalone click', async () => {
+    const user = userEvent.setup()
+    actions()
+    const trigger = screen.getByRole('button', { name: 'Project actions' })
+    fireEvent.click(trigger, { detail: 0 })
+    const filter = screen.getByRole('textbox', { name: 'Filter project actions' })
+    await user.keyboard('fav')
+    expect(filter).toHaveValue('fav')
+    expect(filter).toHaveFocus()
+    const [favorite] = screen.getAllByRole('menuitem')
+    expect(favorite).toHaveTextContent('Favorite')
+    expect(screen.queryByRole('menuitem', { name: 'Copy' })).not.toBeInTheDocument()
+    await user.keyboard('{ArrowDown}')
+    expect(favorite).toHaveFocus()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(trigger).toHaveFocus())
+  })
+
   it('filters translated actions without orphan separators and copies the title', async () => {
     const user = userEvent.setup(); actions()
     const write = vi.spyOn(navigator.clipboard,'writeText').mockResolvedValue()

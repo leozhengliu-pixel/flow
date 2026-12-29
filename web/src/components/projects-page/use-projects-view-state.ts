@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import type { IssueLabel, LabelGroup, ProjectStatus } from '@/types/flow'
 import { defaultSubLabelGroupId, labelGroupOptions } from '@/components/issue-explorer/issue-grouping'
-import type { ProjectDataGroup, ProjectPageItem, ProjectProperty, ProjectsDataViewProps, ProjectSortColumn } from './projects-data-view'
+import type { ProjectDataGroup, ProjectHeaderSort, ProjectPageItem, ProjectProperty, ProjectsDataViewProps, ProjectSortColumn } from './projects-data-view'
 import { DEFAULT_PROJECTS_DISPLAY, filterProjectsByLeadTeam, type ProjectsDisplaySettings } from './projects-display-model'
 import { ClientStorage } from '@/lib/client-storage'
 import { isTimelineZoom, normalizeTimelineZoom, type TimelineZoom } from './project-timeline-model'
@@ -15,7 +15,7 @@ import {
 export type ProjectsViewState = {
   display: ProjectsDisplaySettings
   selectedIds: string[]
-  sort: { column: ProjectSortColumn, direction: 'asc' | 'desc' }
+  sort: ProjectHeaderSort
 }
 
 type ProjectsViewStateOptions = {
@@ -88,7 +88,7 @@ export function useProjectsViewState(projects: ProjectPageItem[], { initial, pro
   // snapshot's copy is never stored as the viewer's own choice.
   const [followsDefault, setFollowsDefault] = useState(() => !readStoredDisplay(personalKey) && !initial?.display)
   useResetOnChange([JSON.stringify(displayDefault)], () => {
-    if (followsDefault) setState(current => ({ ...current, display: cloneDisplay(displayDefault), sort: sortForOrdering(displayDefault, current.sort) }))
+    if (followsDefault) setState(current => ({ ...current, display: cloneDisplay(displayDefault), sort: sortForOrdering(displayDefault) }))
   })
 
   useEffect(() => {
@@ -120,9 +120,9 @@ export function useProjectsViewState(projects: ProjectPageItem[], { initial, pro
     displayDefault,
     dataViewProps,
     visibleColumns: new Set(state.display.properties),
-    setDisplay: (display: ProjectsDisplaySettings) => { setFollowsDefault(false); setState(current => ({ ...current, display: cloneDisplay(display), sort: sortForOrdering(display, current.sort) })) },
+    setDisplay: (display: ProjectsDisplaySettings) => { setFollowsDefault(false); setState(current => ({ ...current, display: cloneDisplay(display), sort: sortForOrdering(display) })) },
     setSelectedIds: (selectedIds: string[]) => setState(current => ({ ...current, selectedIds })),
-    resetDisplay: () => setState(current => ({ ...current, display: cloneDisplay(displayDefault), sort: sortForOrdering(displayDefault, { column: 'name', direction: 'asc' }) })),
+    resetDisplay: () => setState(current => ({ ...current, display: cloneDisplay(displayDefault), sort: sortForOrdering(displayDefault) })),
     setDisplayDefault: () => {
       writeStoredDisplay(workspaceDefaultKey, state.display)
       setStoredDefault(cloneDisplay(state.display))
@@ -136,7 +136,7 @@ function createInitialState(initial: Partial<ProjectsViewState> | undefined, per
   return {
     display: cloneDisplay(display),
     selectedIds: initial?.selectedIds ?? [],
-    sort: initial?.sort ?? sortForOrdering(display, { column: 'name', direction: 'asc' }),
+    sort: initial?.sort ?? sortForOrdering(display),
   }
 }
 
@@ -188,7 +188,7 @@ export function groupProjectsForView(projects: ProjectPageItem[], state: Project
       subgroups: makeGroups(orderedProjects, display.subGrouping, includeEmptyRows, projectStatuses, { ...context, labelGroupId: subLabelGroupId }).map(subgroup => ({
         ...subgroup,
         // Under a real label, the sub-level's empty bucket is "No other label" (the reference); under "No label" it stays "No label".
-        ...(inLabelGroup(group) && LABEL_LEVELS.has(display.subGrouping) && subgroup.name === 'No label' ? { name: 'No other label' } : {}),
+        ...(inLabelGroup(group) && LABEL_LEVELS.has(display.subGrouping) && !inLabelGroup(subgroup) ? { name: 'No other label' } : {}),
         projects: orderProjects(subgroup.projects, state.display.ordering, state.display.orderingDirection, projectStatuses, relevanceViewer),
       })),
     }
@@ -396,9 +396,9 @@ const orderingByColumn: Record<ProjectSortColumn, string> = {
   startDate: 'Start date', targetDate: 'Target date', status: 'Status',
 }
 
-function sortForOrdering(display: ProjectsDisplaySettings, previous: ProjectsViewState['sort']): ProjectsViewState['sort'] {
+function sortForOrdering(display: ProjectsDisplaySettings): ProjectHeaderSort {
   const column = (Object.keys(orderingByColumn) as ProjectSortColumn[]).find(key => orderingByColumn[key] === display.ordering)
-  return column ? { column, direction: display.orderingDirection } : previous
+  return { column: column ?? null, direction: display.orderingDirection }
 }
 
 function priorityName(priority: ProjectPageItem['priority']) { return ({ urgent: 'Urgent', high: 'High', medium: 'Medium', low: 'Low', none: 'No priority' } as const)[priority] }

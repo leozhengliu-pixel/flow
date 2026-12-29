@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -53,6 +53,14 @@ describe('Settings › Releases', () => {
     expect(screen.getByRole('link', { name: 'Documentation' })).toBeVisible()
     expect(screen.getByRole('combobox', { name: 'Pipeline status' })).toHaveTextContent('Active')
     expect(screen.queryByRole('table')).toBeNull()
+  })
+
+  it('opens the shared list row menu on a standalone click without navigating', () => {
+    const { onOpen } = renderList({ ...makeBootstrap({ viewerRole: 'admin', trash: [] }), releasePipelines: [pipeline()] })
+    fireEvent.click(screen.getByRole('button', { name: 'Open menu Web' }))
+    expect(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'View releases' })).toHaveFocus()
+    expect(onOpen).not.toHaveBeenCalled()
+    expect(screen.getByLabelText('location').textContent).toBe('/workspace/settings/releases')
   })
 
   it('lists pipelines with production badge, team keys, counts and latest release', async () => {

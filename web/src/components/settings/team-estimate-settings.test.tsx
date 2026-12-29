@@ -80,3 +80,15 @@ describe('team estimate settings', () => {
     expect(api.updateStructuredTeamSettings).toHaveBeenCalledWith(team.id, { estimateCountUnestimated: false })
   })
 })
+
+it('shows estimate scales and point units in Chinese', async ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  mount({ estimateType: 'fibonacci' })
+  await userEvent.setup().click(screen.getByRole('combobox', { name: '事项估算' }))
+  const options = await screen.findAllByRole('option')
+  expect(options[2]).toHaveTextContent('斐波那契')
+  expect(options[2]).toHaveTextContent('(1, 2, 3, 5, 8 点)')
+  expect(options[3]).toHaveTextContent('线性')
+  expect(options[4]).toHaveTextContent('衣服尺码')
+})

@@ -1,3 +1,4 @@
+import { isBuiltInProjectStatus } from '@/lib/project-status'
 import { useRef, useState, type MouseEvent, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
 import { toast } from '@/lib/toast'
@@ -129,7 +130,7 @@ function ProjectRowMenuContent({ project, options, integration, manualOrdering, 
   return <FlowMenuContent label={t('Project actions')} onCloseAutoFocus={onCloseAutoFocus}>
     <FlowSubmenu icon={<FlowGlyph name="projectStatus" size={16}/>} label="Status" shortcut="P then S" search>
       <FlowMenuOptions placeholder="Change status…" selected={new Set([project.status])} onChoose={value => onPropertyChange('status', value)}
-        options={options.status.map((option, index) => ({ id: option.value, label: option.label, keywords: option.keywords, shortcut: option.shortcut ?? (index < 9 ? String(index + 1) : undefined), icon: <ProjectStatusGlyph color={option.color} name={option.label} type={option.statusType}/> }))}/>
+        options={options.status.map((option, index) => ({ id: option.value, label: option.label, translate: isBuiltInProjectStatus(option.label, option.statusType), keywords: option.keywords, shortcut: option.shortcut ?? (index < 9 ? String(index + 1) : undefined), icon: <ProjectStatusGlyph color={option.color} name={option.label} type={option.statusType}/> }))}/>
     </FlowSubmenu>
     <FlowSubmenu icon={<FlowGlyph name="priority"/>} label="Priority" shortcut="P then P" search>
       <FlowMenuOptions placeholder="Change priority…" selected={new Set([project.priority])} onChoose={value => onPropertyChange('priority', value)}

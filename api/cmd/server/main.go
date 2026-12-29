@@ -371,7 +371,7 @@ func main() {
 
 	var handler http.Handler
 	_ = telemetry.RunStartupPhase(shutdownSignal, telemetry.StartupServerSetup, func() error {
-		handler = newHandler(s)
+		handler = newHandler(s).next // Each listener guards its entire dispatch, including startup.
 		return nil
 	})
 	if recorder != nil {
@@ -474,7 +474,7 @@ func runHealthcheck() int {
 	return 0
 }
 
-func newHandler(s *server) http.Handler {
+func newHandler(s *server) pathGuard {
 	if s.metadataGate == nil {
 		s.metadataGate = metadataReadGateFromEnv(s.store != nil && s.store.BoundedMetadataEnabled())
 	}
@@ -1269,7 +1269,7 @@ func newHandler(s *server) http.Handler {
 	handler = compressAPIResponses(s.signedFileURLs(apiErrorEnvelope(boundIssueBootstrapFirstByte(requestBodyBudget(s.documentRequestBodies(stripQueryNUL(handler)))))))
 	handler = s.cors(admitLegacyDownloads(mux, handler, compatibilityBootstrapBudget))
 	handler = withForwardingPolicy(forwarding, withSecurityHeaders(security, recoverPanics(requestLog(mux, s.routeBrowserTelemetry(mux, handler)))))
-	return telemetryHandler(s.telemetry, mux, handler, s.browserTelemetry != nil)
+	return pathGuard{next: telemetryHandler(s.telemetry, mux, handler, s.browserTelemetry != nil), policy: security}
 }
 
 // serverRoute reports whether path is answered by the API rather than the
@@ -3014,7 +3014,7 @@ func (s *server) listNotifications(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	query := store.NotificationQuery{Workspace: data.Workspace.URLKey, UserID: requestActor(s, r).ID, IncludeArchived: includeArchived, IncludeDeleted: includeDeleted, IncludeSnoozed: includeSnoozed, Read: read, Cursor: r.URL.Query().Get("cursor"), Limit: limit}
+	query := store.NotificationQuery{Workspace: data.Workspace.URLKey, UserID: requestActor(s, r).ID, IncludeArchived: includeArchived, IncludeDeleted: includeDeleted, IncludeSnoozed: includeSnoozed, Read: read, Cursor: r.URL.Query().Get("cursor"), Limit: listPageSize(r, limit)}
 	query.ID, query.PendingDesktop = id, pendingDesktop
 	skip, ok := queryBool(w, r, "skipUnreadCount")
 	if !ok {

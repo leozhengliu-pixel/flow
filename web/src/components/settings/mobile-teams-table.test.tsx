@@ -15,7 +15,7 @@ const teams = [
 function setup(filtered = teams) {
   const onOpen = vi.fn(), onSort = vi.fn();
   const data = makeBootstrap({ teams, teamMembers: [], teamSettings: { child: { parentTeamId: 'parent' } as never } });
-  const { container } = render(<MemoryRouter><I18nProvider><MobileTeamsTable data={data} teams={filtered} visibility="Active" memberCounts={new Map([['alpha', 2]])} issueCounts={new Map([['alpha', 21]])} sort="name" descending={false} onOpen={onOpen} onSort={onSort} /></I18nProvider></MemoryRouter>);
+  const { container } = render(<MemoryRouter><I18nProvider><MobileTeamsTable data={data} teams={filtered} retired={false} memberCounts={new Map([['alpha', 2]])} issueCounts={new Map([['alpha', 21]])} sort="name" descending={false} onOpen={onOpen} onSort={onSort} /></I18nProvider></MemoryRouter>);
   return { container, onOpen, onSort };
 }
 

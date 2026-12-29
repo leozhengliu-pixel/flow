@@ -1,3 +1,4 @@
+import { loadStyleRules, testLocalizedStyle } from '@/test/localized-styles'
 import { VirtuosoMockContext } from "react-virtuoso";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -285,3 +286,13 @@ it("windows a large team and searches the whole roster", async ({ onTestFinished
   expect(count()).toBe(0);
   expect(screen.getByText("No members match your filters")).toBeInTheDocument();
 });
+
+testLocalizedStyle("team member sort labels", t => {
+  const data = makeBootstrap({ viewerRole: "admin", teamMembers: [membership(viewer.id)], members: [member(viewer)] })
+  render(<I18nProvider><div className="settings-app"><main className="settings-main" data-settings-page="team">
+    <TeamMembersSettings data={data} team={data.teams[0]} onReload={vi.fn()}/>
+  </main></div></I18nProvider>)
+  loadStyleRules("components/settings/team-subpages", '[data-settings-page="team"] button')
+  const email = screen.getByLabelText(t("Order by") + " " + t("Email"))
+  expect(getComputedStyle(email.querySelector("span")!).color).toBe("var(--set-group-desc)")
+})

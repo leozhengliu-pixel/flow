@@ -42,6 +42,7 @@ func (s *server) getProjectProgressHistory(w http.ResponseWriter, r *http.Reques
 		writeAPIError(w, http.StatusBadRequest, apiErrorInvalidInput, "Use a limit between 1 and 256 and an ordered date range")
 		return
 	}
+	window.Limit = listPageSize(r, window.Limit)
 	var principal string
 	if !s.authDisabled {
 		principal = authUser(r).ID

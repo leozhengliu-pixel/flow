@@ -1,4 +1,6 @@
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
+import { endsSession, registerSessionCacheClearer } from "@/lib/session-cache-registry";
+import { useLatestRef } from "@/hooks/use-latest-ref";
 import {
   Check,
   ChevronRight,
@@ -77,25 +79,52 @@ export {
   TemplateSettings,
 } from "./issues-projects-settings";
 
-export function ImportExportSettings({
-  data,
-  onReload,
-}: {
+type MappingDraft = { mapping: Record<string, string>; replacementTeamId?: string };
+const mappingDrafts = new Map<string, MappingDraft>();
+registerSessionCacheClearer((_, workspace) => {
+  if (endsSession(workspace)) mappingDrafts.clear();
+});
+
+type ImportExportProps = {
   data: BootstrapData;
   onReload: () => Promise<void>;
-}) {
+};
+
+export function ImportExportSettings(props: ImportExportProps) {
+  return <ImportExportPanel key={`${props.data.workspace.id}:${props.data.viewer.id}`} {...props} />;
+}
+
+function ImportExportPanel({ data, onReload }: ImportExportProps) {
   const { t } = useI18n();
-  const [job, setJob] = useState<ImportJob>();
-  const rowCount = job?.rows?.length ?? job?.rowsTotal;
-  const [mapping, setMapping] = useState<Record<string, string>>({});
+  const draftKey = (id: string) => JSON.stringify([data.workspace.id, data.viewer.id, id]);
+  const [selected, setJob] = useState<ImportJob>();
+  const [draft, setDraft] = useState<MappingDraft>({ mapping: {} });
+  const { mapping, replacementTeamId } = draft;
+  const setMapping = (mapping: Record<string, string>) => setDraft({ mapping });
   const [uploading, setUploading] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [includePrivate, setIncludePrivate] = useState(false);
   const admin = data.viewerRole === "admin" || data.viewerRole === "owner";
   const inputRef = useRef<HTMLInputElement>(null);
   const [answers, setAnswers] = useState<Record<string, ImportJob>>({});
-  const importJobs = data.importJobs.map(item => job?.id === item.id && job.updatedAt >= item.updatedAt ? job : item)
-    .map(item => answers[item.id]?.updatedAt >= item.updatedAt ? answers[item.id] : item);
+  const importJobs = useMemo(
+    () => data.importJobs
+      .map(item => selected?.id === item.id && selected.updatedAt >= item.updatedAt ? selected : item)
+      .map(item => answers[item.id]?.updatedAt >= item.updatedAt ? answers[item.id] : item),
+    [data.importJobs, selected, answers],
+  );
+  const job = selected && (importJobs.find(item => item.id === selected.id) ?? selected);
+  const rowCount = job?.rowsTotal ?? job?.rows?.length;
+  const missingFields = Object.keys(mapping).filter(field => mapping[field] && !job?.headers.includes(mapping[field]));
+  const withMissingFields = (fields: string[][]) => fields.concat(
+    missingFields.filter(field => !fields.some(([key]) => key === field)).map(field => [field, field]),
+  );
+  const teamId = replacementTeamId || job?.teamId || "";
+  const team = teamId ? data.teams.find(item => item.id === teamId) : data.teams[0];
+  const updateDraft = (next: MappingDraft) => {
+    if (job) mappingDrafts.set(draftKey(job.id), next);
+    setDraft(next);
+  };
   const warnings = useMemo(
     () => (job ? importMappingWarnings(job, mapping, data, t) : []),
     [data, job, mapping, t],
@@ -134,12 +163,15 @@ export function ImportExportSettings({
     }
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [activeImports, data.workspace.id, data.viewer.id]);
-  const pick = async (file?: File) => {
-    if (!file) return;
-    setUploading(true);
-    try {
-      const value = await previewImport(file);
-      setJob(value);
+  const opening = useRef(0);
+  const editMapping = (value: ImportJob) => {
+    opening.current++;
+    setJob(value);
+    const saved = mappingDrafts.get(draftKey(value.id));
+    if (saved) return setDraft(saved);
+    if (value.mapping && Object.keys(value.mapping).length) {
+      setMapping(value.mapping);
+    } else {
       const find = (...names: string[]) =>
         value.headers.find((header) => names.includes(header.toLowerCase())) ??
         "";
@@ -168,6 +200,30 @@ export function ImportExportSettings({
         archivedAt: find("archived", "archived at", "archived_at"),
         parentId: find("parent issue", "parent", "parent id", "parent task"),
       });
+    }
+  };
+  const finishMapping = (value: ImportJob) => {
+    mappingDrafts.delete(draftKey(value.id));
+    setAnswers(old => ({ ...old, [value.id]: value }));
+    setJob(old => old?.id === value.id ? undefined : old);
+    refreshAfterConfirmedWrite(onReload);
+  };
+  const reopen = async (request: Promise<ImportJob>) => {
+    const order = ++opening.current;
+    const value = await request;
+    if (order === opening.current) {
+      setJob(value);
+      setMapping(value.mapping ?? {});
+    }
+    refreshAfterConfirmedWrite(onReload);
+  };
+  const pick = async (file?: File) => {
+    if (!file) return;
+    const order = ++opening.current;
+    setUploading(true);
+    try {
+      const value = await previewImport(file);
+      if (order === opening.current) editMapping(value);
       refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(
@@ -232,7 +288,7 @@ export function ImportExportSettings({
                   {rowCount != null && t(`${rowCount} ${rowCount === 1 ? "row" : "rows"}`) + " · "}{job.format.toUpperCase()}
                 </small>
               </div>
-              {(
+              {withMissingFields(
                 [
                   ["sourceId", t("Source ID")],
                   ["title", t("Title")],
@@ -252,22 +308,19 @@ export function ImportExportSettings({
                   ["canceledAt", t("Canceled date")],
                   ["archivedAt", t("Archived date")],
                   ["parentId", t("Parent issue")],
-                ] as const
+                ]
               ).map(([field, label]) => (
                 <label key={field}>
                   <span>
-                    {label}
+                    {missingFields.includes(field)
+                      ? <strong role="alert">{t("Missing column for {field}").replace("{field}", () => label)}</strong>
+                      : label}
                     {field === "title" && " *"}
                   </span>
                   <SettingsSelect
                     label={t("{field} mapping").replace("{field}", () => label)}
                     value={mapping[field] ?? ""}
-                    onChange={(value) =>
-                      setMapping((current) => ({
-                        ...current,
-                        [field]: value,
-                      }))
-                    }
+                    onChange={(value) => updateDraft({ ...draft, mapping: { ...mapping, [field]: value } })}
                     options={[
                       { value: "", label: t("Do not import") },
                       ...job.headers.map((header) => ({
@@ -291,21 +344,28 @@ export function ImportExportSettings({
                   )}
                 </div>
               )}
+              {!data.teams.length ? <small>{t("No teams")}</small> : team && !replacementTeamId ? (
+                <small>{t("Target team")} · <span data-i18n-ignore>{team.name}</span></small>
+              ) : (
+                <label>
+                  <span>{t("Target team")}</span>
+                  <SettingsSelect label={t("Target team")} value={teamId} placeholder={t("Select a team")}
+                    onChange={(id) => updateDraft({ ...draft, replacementTeamId: id })}
+                    options={data.teams.map(item => ({ value: item.id, label: item.name, entityName: true }))}
+                  />
+                </label>
+              )}
               <button
                 className="settings-action primary"
-                disabled={!mapping.title}
+                disabled={!mapping.title || !team || missingFields.length > 0}
                 onClick={() =>
-                  void commitImport(job.id, mapping, data.teams[0].id).then(
-                    (value) => {
-                      setJob(value);
-                      refreshAfterConfirmedWrite(onReload);
-                    },
-                  ).catch(error => toast.error(t(error.message)))
+                  team && void commitImport(job.id, mapping, team.id)
+                    .then(finishMapping).catch(error => toast.error(t(error.message)))
                 }
               >{t(rowCount == null ? "Import issues" : `Import ${rowCount} ${rowCount === 1 ? "issue" : "issues"}`)}</button>
             </div>
           )}
-          {importJobs.slice(0, 5).map((item) => (
+          {importJobs.filter((item, index) => index < 5 || item.status === "mapping").map((item) => (
             <div className="advanced-job" key={item.id}>
               {item.status === "completed" ? (
                 <Check size={14} />
@@ -326,18 +386,20 @@ export function ImportExportSettings({
                       : t(`${item.imported} imported${item.errors.length ? ` · ${item.errors.length} ${item.errors.length === 1 ? "warning" : "warnings"}` : ""}`)}
                 </small>
                 {item.status === "failed" && item.error && importSizeMessages.has(item.error) && (
-                  <small>{t(item.error === singleRowError && (item.rows?.length ?? item.rowsTotal) !== 1
+                  <small>{t(item.error === singleRowError && (item.rowsTotal ?? item.rows?.length) !== 1
                     ? "This import exceeds the transaction limit. No issues were imported."
                     : item.error)}</small>
                 )}
               </span>
+              {item.status === "mapping" && item.userId === data.viewer.id && job?.id !== item.id && (
+                <button className="settings-action" onClick={() => editMapping(item)}>
+                  {t("Edit mapping")}
+                </button>
+              )}
               {(item.status === "running" || item.status === "mapping") && (
                 <button
                   className="settings-action"
-                  onClick={() => void cancelImport(item.id).then(value => {
-                    setJob(value);
-                    refreshAfterConfirmedWrite(onReload);
-                  }).catch(error => toast.error(t(error.message)))}
+                  onClick={() => void cancelImport(item.id).then(finishMapping).catch(error => toast.error(t(error.message)))}
                 >
                   <XCircle size={14} />
                   {t("Cancel")}
@@ -347,26 +409,14 @@ export function ImportExportSettings({
                 <>
                   <button
                     className="settings-action"
-                    onClick={() =>
-                      void resumeImport(item.id).then((value) => {
-                        setJob(value);
-                        setMapping(value.mapping ?? {});
-                        refreshAfterConfirmedWrite(onReload);
-                      }).catch(error => toast.error(t(error.message)))
-                    }
+                    onClick={() => void reopen(resumeImport(item.id)).catch(error => toast.error(t(error.message)))}
                   >
                     <RotateCcw size={14} />
                     {t("Resume")}
                   </button>
                   <button
                     className="settings-action"
-                    onClick={() =>
-                      void retryImport(item.id).then((value) => {
-                        setJob(value);
-                        setMapping(value.mapping ?? {});
-                        refreshAfterConfirmedWrite(onReload);
-                      }).catch(error => toast.error(t(error.message)))
-                    }
+                    onClick={() => void reopen(retryImport(item.id)).catch(error => toast.error(t(error.message)))}
                   >
                     <RotateCcw size={14} />
                     {t("Retry")}
@@ -377,7 +427,7 @@ export function ImportExportSettings({
           ))}
         </div>
       </section>
-      <MigrationAssistant data={data} onReload={onReload} />
+      <MigrationAssistant key={data.workspace.id} data={data} onReload={onReload} />
       <section className="settings-section">
         <h3>Export</h3>
         <p className="settings-section-description">
@@ -468,7 +518,7 @@ function MigrationAssistant({
   onReload: () => Promise<void>;
 }) {
   const { t } = useI18n();
-  const [job, setJob] = useState<MigrationJob | undefined>(
+  const [job, selectJob] = useState<MigrationJob | undefined>(
     data.migrationJobs?.[0],
   );
   const [target, setTarget] = useState<"flow" | "linear">(
@@ -480,29 +530,45 @@ function MigrationAssistant({
   const [apiToken, setApiToken] = useState("");
   const [busy, setBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
-  // A newer migration job in the synced data replaces the one shown (adjusted while rendering).
+  const jobRef = useLatestRef(job);
+  const preview = useRef(0);
+  useEffect(() => () => { preview.current++; }, []);
+  const setJob = (next: MigrationJob) => selectJob(held => held?.id === next.id ? next : held);
+  const select = (value: MigrationJob) => {
+    selectJob(value);
+    setTarget(value.target);
+    setTargetTeamId(value.targetTeamId ?? data.teams[0]?.id ?? "");
+    setApiToken("");
+  };
   const latestJob = data.migrationJobs?.[0];
-  if (latestJob && latestJob.id !== job?.id) {
-    setJob(latestJob);
-    setTarget(latestJob.target);
-    setTargetTeamId(latestJob.targetTeamId ?? data.teams[0]?.id ?? "");
+  // A refresh can name a superseded upload before its preview response tells us the ID.
+  const [pending, setPending] = useState(0);
+  const [seen, setSeen] = useState(() => new Set(data.migrationJobs?.map(item => item.id)));
+  if (!pending && latestJob && !seen.has(latestJob.id)) {
+    setSeen(new Set([...seen, ...data.migrationJobs.map(item => item.id)]));
+    select(latestJob);
   }
   const upload = async (file?: File) => {
     if (!file) return;
+    const choice = ++preview.current;
+    setPending(count => count + 1);
     setBusy(true);
     try {
       const value = await previewMigration(file);
-      setJob(value);
-      setTarget(value.target);
-      setTargetTeamId(value.targetTeamId ?? data.teams[0]?.id ?? "");
+      setSeen(ids => new Set(ids).add(value.id));
+      if (choice !== preview.current) return;
+      select(value);
+      refreshAfterConfirmedWrite(onReload);
     } catch (error) {
+      if (choice !== preview.current) return;
       toast.error(
         error instanceof Error
           ? t(error.message)
           : t("Could not read migration bundle"),
       );
     } finally {
-      setBusy(false);
+      setPending(count => count - 1);
+      if (choice === preview.current) setBusy(false);
     }
   };
   const patchMapping = async (
@@ -543,6 +609,7 @@ function MigrationAssistant({
         targetTeamId,
         apiToken: target === "linear" ? apiToken : undefined,
       });
+      if (jobRef.current?.id !== job.id) return;
       setJob(updated);
       setApiToken("");
       refreshAfterConfirmedWrite(onReload);
@@ -784,7 +851,7 @@ function MigrationAssistant({
                   <button
                     className="settings-action"
                     onClick={() =>
-                      void inviteMigrationUsers(job.id).then(setJob)
+                      void inviteMigrationUsers(job.id).then(setJob).catch(error => toast.error(error instanceof Error ? error.message : "Migration failed"))
                     }
                   >
                     <UserRoundPlus size={14} />

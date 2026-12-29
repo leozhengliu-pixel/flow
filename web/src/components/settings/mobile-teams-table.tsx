@@ -8,10 +8,10 @@ import type { BootstrapData, Team } from '@/types/flow';
 
 type Sort = 'name' | 'members' | 'issues';
 
-export function MobileTeamsTable({ data, teams, visibility, memberCounts, issueCounts, sort, descending, filtered = false, onSort, onOpen }: {
+export function MobileTeamsTable({ data, teams, retired, memberCounts, issueCounts, sort, descending, filtered = false, onSort, onOpen }: {
   data: BootstrapData;
   teams: Team[];
-  visibility: string;
+  retired: boolean;
   memberCounts: Map<string, number>;
   issueCounts: Map<string, number>;
   sort: string;
@@ -52,9 +52,9 @@ export function MobileTeamsTable({ data, teams, visibility, memberCounts, issueC
       <div className="mobile-teams-columns">
         {([['name', 'Name'], ['members', 'Members'], ['issues', 'Issues']] as const).map(([key, label]) => <span key={key} role="columnheader" aria-sort={sort === key ? descending ? 'descending' : 'ascending' : 'none'}><button type="button" data-sort={key} aria-label={`${t('Order by')} ${t(label)}`} onClick={() => onSort(key)}><span>{t(label)}</span><span className="mobile-team-sort-icon" style={{ visibility: sort === key ? 'visible' : 'hidden' }}><MobileTeamSortGlyph reversed={sort === key && descending} /></span></button></span>)}
       </div>
-      {roots.length > 0 && <div className="mobile-teams-group"><strong>{t(visibility)}</strong><span>{roots.length}</span></div>}
+      {roots.length > 0 && <div className="mobile-teams-group"><strong>{t(retired ? 'Retired' : 'Active')}</strong><span>{roots.length}</span></div>}
       {rows(roots)}
-      {!teams.length && <div className="settings-team-members-empty">{t(filtered ? 'No matching teams' : visibility === 'Retired' ? 'No retired teams' : 'No active teams')}</div>}
+      {!teams.length && <div className="settings-team-members-empty">{t(filtered ? 'No matching teams' : retired ? 'No retired teams' : 'No active teams')}</div>}
     </div>
   </div>;
 }

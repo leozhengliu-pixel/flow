@@ -36,6 +36,58 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Batch edits can save 1,000 issues that already have hundreds of different creators and subscribers.
 - Project connection pages can read just the signed-in member’s team memberships when the workspace copy is current.
 - Project pages read the workspace revision and permission version fewer times. SQLite and PostgreSQL can count visible issues for up to 500 projects without opening a separate transaction.
+- Flow checks up to five decoding passes before routing. Stored links can contain literal percent signs if every pass meets the [path rules](docs/configuration.md#request-paths). Invalid paths return HTTP 400 with `invalid_path`.
+- Browser preflights for attachment downloads accept the same stored filenames as GET requests.
+- By default, Flow logs a warning for high list volume and tries to record a workspace audit entry. Metrics require telemetry. Directory sync entries identify the connection.
+- List counts use the effective ID search limit and exclude single trash entries.
+- Administrators can enable list 429 responses with `server.listReads.refuse: true` in YAML or `config.file.server.listReads.refuse: true` in Helm. Hourly budgets are unchanged.
+- After a list 429, an uninterrupted browser wait includes the full server delay plus up to five seconds of random delay. Hiding the Insights tab cancels the wait. Showing it can start a new read immediately.
+- The TypeScript SDK exposes the list budget, remaining points and reset time on a list 429.
+- REST connections return at most 100 rows and keep accepting their previous input ranges.
+- Browser sessions can still load 500 issue records per page. API keys and OAuth tokens receive up to 100.
+- Browser sessions keep 200-row project, initiative and document histories and 500-row notification pages. API keys and OAuth tokens receive up to 100 rows per page on these routes.
+- `/related` checks the first 500 IDs. `/context` can return 500 related issues from up to 1,000 IDs.
+- The plain audit list and loop run event list keep their 1,000-row ceilings. Issue ID search still defaults to 5,000 and returns up to 20,000 IDs with a truncation flag.
+- Drafts and change lists return up to 100 rows per page. Domain events keep their 500-entry pages.
+- One exception is the unpaged webhook failure list, which can exceed 100 entries.
+- New REST cursors preserve repeated nodes in both directions. In the SDK, use `fetchPrevious()` to collect earlier pages.
+- Directory provisioning and paged MCP tools return at most 100 results per page. `list_projects` keeps its limit of 50. New label cursors keep their place when a label is archived.
+- Coding runners receive up to 100 inbox items per poll.
+- If Flow refuses a new message before the reply starts, its text reappears unless you’re editing another message.
+- Before the reply starts, a failed send or a click on Stop leaves your edit in place. Picking a file or skill while sending won’t replace your edited text. Once the reply starts, stopping it from another chat won’t reopen the edit.
+- Press Stop during startup to type again immediately. Flow cancels an unsent message. If the message has gone out, Flow waits up to 30 seconds for the reply ID. If it arrives, Flow asks to stop that reply in the original workspace, even if you’ve switched chats.
+- When an agent reply ends, focus returns to the message field if it’s still on Send or no control has focus. A tooltip won’t block this. Open menus, dialogs and other focused controls keep focus.
+- Coding sessions remember your 512 most recent expand and collapse choices. Reloading the page, signing out or switching accounts clears these choices.
+- Long issue conversations open faster. Older activity loads faster for plain and formatted comments. Comment menus, reaction pickers and timestamp hints load on first use.
+- Triple-click a paragraph in a plain text comment to select just that paragraph. Copying it leaves out the extra blank line. Drag to extend the selection.
+- Unsent replies and edits stay in place when you collapse a thread or load older comments.
+- Saved comments and issue loading previews show tables, callouts and diagrams alongside the text. Invalid diagrams show their source. Wide comment tables fit the printed page.
+- Opening a review loads saved tables and callouts without the editing controls.
+- Click to expand or collapse a section in a saved comment. File and image menus close if someone replaces or removes the attachment.
+- Search for reactions by Chinese name, alias or emoji. Search keeps focus when you switch pickers or open Add reaction as Comment options closes.
+- Flow groups checks for suggested actions as comments arrive from other people. A slow check can finish while more comments arrive. Returning to the tab skips the check if you missed nothing.
+- While composing Chinese, Japanese or Korean text, you can confirm a suggestion without sending a draft or choosing a menu item. This includes mentions, property menus, dropdown filters and Document options on phones.
+- During text composition, Escape leaves dialogs open, including the editors for initiative views and cycles. The shortcut to save an initiative view waits until composition ends.
+- Open a searchable dropdown with the keyboard to type straight into its filter. This includes Owner and Status in Customers.
+- Escape returns focus to View actions or, in the phone Inbox, to Add filter. On phones, closing the notification or chat menu with Escape returns focus to the button you used.
+- If you opened New issue from the header, Escape returns focus to the visible New issue button in that header, even after a layout change. If you used the shortcut, focus returns to the previous control if it’s still visible and focusable.
+- Switching loops updates the title, details, Run now and Retry together. If a temporary error prevents both a refresh and its first retry, the loop list and details keep the last known data and offer Retry.
+- Switching a loop from weeks to days, hours or months clears the weekday choices. You can still edit the interval. English and Chinese summaries show the saved weekdays, and Chinese loop and coding session menus adjust their width to fit the translated labels.
+- In Settings → Import & export, use Edit mapping to reopen a waiting CSV import. The last mapping you open stays selected even if an earlier request finishes later. Check the saved team and row count. Replace an unavailable team and fix or clear missing columns before importing. Each import keeps its own unsaved choices until you reload the page.
+- Workspace migration keeps your chosen bundle and team when older previews arrive late, even if server clocks differ. Flow shows an error if it can’t send the invitations.
+- Saving an issue or project view shares only the settings you changed. Undoing a change before saving leaves the shared setting alone. Renaming a view keeps the saved columns even if you hide and restore a personal column in a different order. A teammate’s filter change leaves an empty description alone.
+- In a shared issue view, only the columns you change are shared. Other column choices stay personal. Showing and hiding the same board column keeps your hidden columns personal. To follow later changes to shared columns, restore all columns to their shared settings and save.
+- If you switch views or start a draft while creating or copying a view, you stay there when the request finishes. Copying an initiative view also keeps the project filter you’re typing in another view. Saving an issue or project view leaves a newer draft open.
+- Saved issue and project views keep the label group you choose for grouping or subgrouping. Project views use their saved grouping and follow shared changes until you choose a personal display.
+- After a reconnect, an issue picker can reopen with your search if the issue returns to the same list group, board column or cycle group and you haven’t moved focus. Board label search returns to the original label or overflow button, even if it moved. If it’s gone, the search stays closed. Once the picker reopens, removing the label leaves it open.
+- Loading another board column leaves the current card menu open. In a cycle list, a picker can follow an issue between visible groups if the issue appears only once.
+- In Projects, press F or click the plus beside a filter to open Add filter, including while creating or editing a view.
+- Project lists highlight a heading only when it matches the current sort. The heading shows and announces the direction, including in Chinese. Click it once to reverse the sort.
+- Collapsing a status on the project timeline leaves the same status under other teams open.
+- In Chinese, lists, boards, filters and previews use consistent names for built-in statuses. Custom names and recorded status changes keep their wording. You can still search by the original workflow name.
+- Team Overview keeps saved parent and sub-team names in Chinese, including the parent link tooltip. Inherited project statuses hide the add button in Chinese team settings.
+- Initiative headers and sidebar controls keep the same layout in Chinese and English. Both Today buttons center the timeline when creating an initiative project view in Chinese.
+- On phones, Chinese cycle pages keep Insights in the Display menu.
 - Moving an issue between teams keeps the latest saved text and revision history of attached documents.
 - Bulk status changes can check sub-issues together after locking their parents. Template checklists and automatic sub-issue closures can save issues and activity in batches. On MySQL, issue batches estimated at 128 KiB or less can proceed without reading the session packet limit. Larger batches check that limit.
 - Opening a project through an old address takes fewer database reads when several projects have used it.
@@ -94,13 +146,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Chat retries temporary errors loading a reply, including while waiting for approval. An unavailable reply no longer blocks recovery of other expired runs.
 - Live project updates, including renames, keep newer milestone edits visible. Later milestone edits and removals still appear.
 - When you save the default display for an issue view, Flow keeps any personal display changes you make in another tab while the save is pending.
-- After a board reload, label search returns to the chip or overflow button you used, even if it moved. If it’s gone, the search stays closed.
-- Renaming an issue or project view leaves the saved columns unchanged if you hide a personal column and show it again, even in a different order. Showing and hiding the same issue board column keeps your hidden columns personal.
 - Project, initiative and milestone editors keep the latest confirmed text when replies arrive out of order, including after a project rename or lead change. Project and initiative overviews follow the latest edit even when two edits land in the same millisecond or a teammate restores the original text.
-- If you start another issue or project view draft while a view is being created or saved, the earlier reply leaves your new draft open. Saved views keep the label group you chose for grouping or subgrouping. Changing one display option in an issue view keeps your other personal settings.
 - After a directory refresh, keyboard focus can return to the same project link or control on a list, board or timeline. The project must still be in the same group and focus must not have moved.
-- After a reconnect, issue pickers restore your search on lists, boards and cycles if the same row returns and you haven’t moved focus. On paged lists and boards, the picker reopens only in the original label group.
-- Editing a saved issue or project list updates only your changes. Turning a display switch on and back off leaves the shared setting alone. A teammate’s filter change leaves an empty description alone.
 - You and a teammate can change a saved view’s icon and color separately without losing either change. Renaming a project view keeps the latest icon and color unless you changed them.
 - Return to a project or initiative overview in the same tab to retry a name, summary or description that failed to save. If the save fails after you return, newer typing stays intact. Reloading the page clears these drafts.
 - Saved issue and project lists keep your draft names and descriptions through refreshes. Text fields stay read-only while you save a cycle or an issue, project or initiative view. Saving a view also locks icons, colors, the filter bar, display options and the shortcut to clear filters. In issue views, the lock extends to setting an Insights default, breakdown filters, the Clear Filters button and the filter and display shortcuts outside the editor. If saving fails, you can edit your draft and retry.
@@ -113,10 +160,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Selected issues stay selected for retry when a second quick bulk edit fails.
 - Undo and Redo in issue titles and overview descriptions start fresh when the editor adopts a teammate’s text.
 - Milestone names keep your typing through refreshes until you save or cancel. Reopening a milestone on the same page brings back a pending or failed name or description edit.
-- Recurring issue schedules regain keyboard focus after a forced reload if the same schedule returns and focus has not moved.
+- After a forced reload, sync reset or access change, keyboard focus returns to the same recurring issue or its actions button if the schedule is still visible and focus hasn’t moved.
 - Paged issue lists and boards combine refreshes during teammate edits, removals and batch changes. They recheck group totals when issues leave a partially loaded view. Totals can take a few seconds to catch up.
 - Cycle names and descriptions keep your edits through refreshes. A matching name from a teammate doesn’t clear your draft before you close the dialog.
-- Escape keeps the initiative view and cycle editors open during text composition.
 - When a focused saved view breakdown item disappears, focus returns to the selected tab.
 - Triage announces a selected issue leaving the queue once, including when it is snoozed.
 - If the workspace changes while the issue count loads at sign-in, Flow checks your session again before requesting a fresh count.
@@ -143,7 +189,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Renaming a team preserves the destination you chose under Save to.
 - Saved view descriptions keep your edits when the color or icon changes.
 - Project names are required. You can clear an initiative summary.
-- The initiative view shortcut waits for text composition to finish.
 - Initiative view edits keep your description and use the latest untouched fields.
 - Saving an initiative view leaves a later edit open, even if you reopen the same view.
 - Issue titles keep your selection while you edit and show teammates’ renames when you leave an untouched title.
@@ -347,7 +392,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Insights groups issue edits, project renames, list revisions and rolling filter updates into one refresh at a time. Retry starts one fresh read. Ending the session clears the chart.
 - Printing stays light across system theme changes and restores screen colors when focus returns.
 - Printed issue discussions omit empty reply prompts.
-- Mention and property menus wait for text composition to finish before accepting a choice.
 - Replies in an existing Agent chat keep the unsent text of a new chat.
 - Commands opened from New issue return to the draft and its previous control when closed.
 - A new issue opened from a customer dialog takes focus above the customer draft.
@@ -406,7 +450,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Project overviews keep the description editor in place and prepare lead and member choices when their pickers open.
 - Splitting paragraphs, pasting and undoing edits take less time in long shared documents.
 - Activity keeps rich comments in place and opens resolved replies when a thread is expanded or printed.
-- Long issue conversations open faster and keep unsent replies and edits when threads collapse or earlier comments arrive.
 - Long review threads open faster while keeping comments searchable.
 - The floating initiative updates panel opens faster with long lists.
 - Opening updates from the initiative list keeps distant text available without starting every editor.
@@ -674,12 +717,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Chat approvals now apply only to the reply and actions you reviewed, including after a worker restart.
 - In worker mode, Flow saves the resumed chat run together with earlier tool results and the call count. Repeated attempts to resume the same reply reuse that run.
 - Retries after approval preserve earlier results and count pre-approval calls toward the same limit. Chat also keeps earlier Undo cards.
-- Stop targets the visible agent reply by message ID, even across servers when coordination is available. Until that ID is available, Stop can reach a later reply. Actions already in progress can finish.
+- Stop targets the original agent reply by message ID, even across servers when coordination is available. If a stop request is sent without a reply ID, Stop can reach a later reply. Actions already in progress can finish.
 - With bounded metadata, Flow can defer an email or digest entry when memory is short and prepare other mail. Deferral preserves the attempt count and retry time.
 - While a server catches up, issue edits check current push subscriptions and SLA status before sending notifications.
 - When you edit a comment, issue or document, mentions of people whose data was erased still say “Deleted user”.
 - Changing issue properties while attachments upload no longer puts the created issue back in Drafts.
-- Create Issue preserves edits made during upload. Sub-issue text and attachments lock while saving. After creating an issue or sub-issue, Flow reports any failure to link the issue, upload attachments or discard the draft.
+- Create Issue keeps edits made during upload. Sub-issue text and attachments lock while saving. If creating a sub-issue fails, an open picker keeps its search and focus. After creating an issue or sub-issue, Flow reports any failure to link the issue, upload attachments or discard the draft.
 - Project update reminders follow each recipient and due date. Changing to a different overdue date gives you a new reminder even if you deleted the previous one. Switching back restores reminders Flow archived for the schedule change without resending them. Reminders you archived or deleted stay out of your inbox for that date. Deleted reminders also stay out of email. Some older reminders may stay until dismissed.
 - Recents now checks your access to an archived document before recording a visit.
 - Live document edits can continue while Flow clears updates for a different document on MySQL.

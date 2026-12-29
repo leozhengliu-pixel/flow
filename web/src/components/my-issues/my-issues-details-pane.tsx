@@ -1,3 +1,4 @@
+import { StatusName } from '@/components/property/status-name'
 import { useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { AlertCircle, Box, X } from 'lucide-react'
 import { PriorityIcon } from '@/components/issue/issue-icons'
@@ -113,7 +114,7 @@ function IssuePreview({ children, issue }: { children?: ReactNode; issue: MyIssu
   return <div className={styles.preview}>
     <h3>{issue.title}</h3>
     {children ?? <div className={styles.properties}>
-      <PreviewProperty label="Status"><i style={{ backgroundColor: issue.state.color }}/>{issue.state.name}</PreviewProperty>
+      <PreviewProperty label="Status"><i style={{ backgroundColor: issue.state.color }}/><StatusName state={issue.state}/></PreviewProperty>
       <PreviewProperty label="Priority">{['No priority', 'Urgent', 'High', 'Medium', 'Low'][issue.priority]}</PreviewProperty>
       <PreviewProperty label="Assignee">{issue.assignee?.name ?? 'Unassigned'}</PreviewProperty>
       <PreviewProperty label="Project">{issue.project?.name ?? 'Add to project'}</PreviewProperty>

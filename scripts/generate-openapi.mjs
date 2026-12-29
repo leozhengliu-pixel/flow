@@ -146,7 +146,7 @@ paths['/api/documents/{id}/checkpoint'].patch.responses = {
 // These controls remain internal. Describe the fields clients use to select and confirm changes.
 const history = paths['/api/agent/sessions'].get
 history.parameters = [{ name: 'cursor', in: 'query', allowEmptyValue: true, description: 'Start with an empty cursor. Follow nextCursor until empty. Omit cursor for all active chats as an array in stored order with inline messages.', schema: { type: 'string' } }]
-history.responses = { 200: { description: 'Without a cursor, all active chats in stored order. Cursor pages return up to 200 chats, newest first. Short chats stay complete. Large or offloaded chats omit messages and feedback and set messagesOmitted.', content: jsonBody({ oneOf: [{ type: 'array', items: { type: 'object' } }, { type: 'object', properties: { items: { type: 'array', items: { type: 'object' } }, nextCursor: { type: 'string' } }, required: ['items', 'nextCursor'] }] }) }, 503: unavailable, default: errorResponse }
+history.responses = { 200: { description: 'Without a cursor, all active chats in stored order. Cursor pages return up to 100 chats, newest first. Short chats stay complete. Large or offloaded chats omit messages and feedback and set messagesOmitted.', content: jsonBody({ oneOf: [{ type: 'array', items: { type: 'object' } }, { type: 'object', properties: { items: { type: 'array', items: { type: 'object' } }, nextCursor: { type: 'string' } }, required: ['items', 'nextCursor'] }] }) }, 503: unavailable, default: errorResponse }
 const chat = '/api/agent/sessions/{id}'
 const stop = paths[chat + '/stop'].post
 stop.parameters.push({ name: 'messageId', in: 'query', description: 'Stop only this assistant reply. Omit to stop the running reply in this chat.', schema: { type: 'string' } })
@@ -191,10 +191,17 @@ paths['/api/workflow-runs/{runId}/retry'].post.responses = {
   409: restError('This run or a retry for the same occurrence already succeeded.'),
   503: unavailable, default: errorResponse,
 }
+for (const resource of ['projects', 'initiatives', 'documents']) {
+  paths[`/api/${resource}/{id}/history`].get.responses['2XX'].description = 'Use limit (default 50) and pass nextCursor as cursor. Browser sessions receive up to 200 rows per page. Other callers receive up to 100.'
+}
+paths['/api/issue-records/{id}/related'].get.responses['2XX'].description = 'Array of visible issues from the first 500 related IDs. No continuation.'
+paths['/api/issue-records/search-ids'].get.responses['2XX'].description = 'Up to 20,000 matching IDs. The default limit is 5,000 and applies also to limits outside 1-20,000. Check truncated for more matches. There is no cursor.'
+paths['/api/loops/{id}/runs/{runId}/events'].get.responses['2XX'].description = 'Array of up to 1,000 events in sequence order. Pass the last seq as after for later events. There is no continuation flag.'
+paths['/api/events'].get.responses['2XX'].description = 'Up to 500 domain events per aggregate, oldest first (default 100). Pass X-Next-Cursor as cursor to continue.'
 paths['/api/notifications'].get.parameters = [{ name: 'skipUnreadCount', in: 'query', description: 'On a cursor page, omit unreadCount when true. Defaults to false.', schema: { type: 'boolean', default: false } }]
 paths['/api/notifications'].get.parameters.unshift({ name: 'cursor', in: 'query', description: 'Pass the previous page’s nextCursor to load the next page.', schema: { type: 'string' } })
 paths['/api/notifications'].get.responses = {
-  200: { description: 'Notification page.', ...objectBody({
+  200: { description: 'Use limit (default 100) and pass nextCursor as cursor. Browser sessions receive up to 500 notifications per page. Other callers receive up to 100.', ...objectBody({
     notifications: { type: 'array', items: { type: 'object', properties: {
       scheduleArchive: { type: 'boolean', description: 'True for a project update reminder archived by a schedule change. Returning to the previous schedule can restore it.' },
     } } },
@@ -315,6 +322,25 @@ const scimErrorContent = { 'application/scim+json': { schema: { type: 'object', 
 }, required: ['schemas', 'status', 'detail'] } } }
 const scopes = contract.scopes
 
+// A list refusal has its own window, independent of the hourly headers.
+const listDefinitions = {}
+const listHeaders = { ...retryHeaders }
+for (const [field, meaning] of Object.entries({
+  Limit: 'Fixed window limit in pages plus effective requested rows per session, credential or anonymous address.',
+  Remaining: 'List points remaining on refusal (zero).',
+  Reset: 'End of the fixed list window in UTC epoch milliseconds.',
+})) {
+  const name = 'X-RateLimit-List-' + field
+  listDefinitions[name] = rateLimitHeader(meaning, field === 'Reset' ? 'int64' : undefined)
+  listHeaders[name] = { $ref: '#/components/headers/' + name }
+}
+for (const resource of ['Users', 'Groups', 'Schemas', 'ResourceTypes']) {
+  paths['/scim/v2/{workspace}/' + resource].get.responses[429] = { description: 'List read limit exceeded with refusal enabled. The default is to signal only.', headers: listHeaders, content: scimErrorContent }
+}
+for (const path of ['issue-records/groups', 'notifications', 'release-ci/releases', 'auth/providers', 'sync/records', 'oauth/installation-teams', 'coding/repositories']) {
+  paths['/api/' + path].get.responses[429] = { $ref: '#/components/responses/RateLimited' }
+}
+
 const document = {
   openapi: '3.1.0',
   info: {
@@ -329,6 +355,7 @@ const document = {
       'Lists return connections (`nodes`, `pageInfo`) paged with `first`/`after` or `last`/`before`, ordered newest first by `orderBy` (createdAt or updatedAt), filtered with a `filter` object.',
       'Routes marked `x-flow-internal` serve the web app and are not part of the contract. Payloads Flow sends to webhook endpoints are described in the `webhooks` section.',
       'REST errors use `error`, `code`, `type` and `requestId`. Check the current record after a 409 conflict. A temporary refusal can return 503 with Retry-After. A 503 with code write_unconfirmed omits Retry-After because the change may have committed. Requests are rate limited per user or application (X-RateLimit-* headers, HTTP 429 with type RATELIMITED).',
+      'Encode path parameters once. Routing and authorization use the once-decoded values. Flow checks each decoded path for dot segments, backslashes, controls, quotes and semicolons. Only the first pass allows escaped slashes and the documented punctuation exceptions. No percent escape (a percent sign followed by two hex digits) may remain after five passes. Invalid paths return HTTP 400 before routing with JSON error type INVALID_INPUT and code invalid_path on every endpoint, including OAuth, SCIM and MCP. See docs/configuration.md#request-paths.',
       'The API is unversioned: changes are additive, deprecated operations are flagged and kept for at least six months. See docs/api.md.',
     ].join('\n'),
     license: { name: 'Proprietary' },
@@ -352,9 +379,9 @@ const document = {
     parameters: {
       runAttempt: { name: 'Flow-Run-Attempt', in: 'header', description: 'Send the attempts value from the current worker claim. Earlier workers may omit it.', schema: { type: 'integer', minimum: 1 } },
       idempotencyKey: { name: 'Idempotency-Key', in: 'header', description: 'Use one unique key of up to 160 bytes per create submission. A 503 with Retry-After can mean the original request is still running or its result is temporarily unavailable. Wait and retry with the same key. Public create receipts are retained for 24 hours.', schema: { type: 'string', minLength: 1, maxLength: 160 } },
-      first: { name: 'first', in: 'query', description: 'Page size counting forward from `after` (1-250, default 50). Alias: limit.', schema: { type: 'integer', minimum: 1, maximum: 250, default: 50 } },
+      first: { name: 'first', in: 'query', description: 'Requested rows after `after` (1-250, default 50). Returns at most 100. Alias: limit.', schema: { type: 'integer', minimum: 1, maximum: 250, default: 50 } },
       after: { name: 'after', in: 'query', description: 'Return nodes after this cursor (pageInfo.endCursor). Alias: cursor.', schema: { type: 'string' } },
-      last: { name: 'last', in: 'query', description: 'Page size counting backward from `before` (1-250).', schema: { type: 'integer', minimum: 1, maximum: 250 } },
+      last: { name: 'last', in: 'query', description: 'Requested rows before `before` (1-250). Returns at most 100.', schema: { type: 'integer', minimum: 1, maximum: 250 } },
       before: { name: 'before', in: 'query', description: 'Return nodes before this cursor (pageInfo.startCursor).', schema: { type: 'string' } },
       connection: { name: 'connection', in: 'query', description: 'Set to `1` to get the connection form with default paging. Routes that predate connections answer with their original array or page unless first, last, after, before, orderBy or connection=1 is given.', schema: { type: 'string', enum: ['1', 'true'] } },
       includeArchived: { name: 'includeArchived', in: 'query', description: 'Include archived resources.', schema: { type: 'boolean', default: false } },
@@ -368,6 +395,7 @@ const document = {
       'X-RateLimit-Complexity-Remaining': rateLimitHeader('Complexity points left in the bucket.'),
       'X-RateLimit-Complexity-Reset': rateLimitHeader('When the complexity bucket is full again (UTC epoch milliseconds).', 'int64'),
       'Retry-After': rateLimitHeader('Seconds to wait before retrying.'),
+      ...listDefinitions,
     },
     responses: {
       Error: errorResponseFor('Error envelope.'),
@@ -380,7 +408,7 @@ const document = {
       Forbidden: errorResponseFor('FORBIDDEN or FEATURE_NOT_ACCESSIBLE: the caller may not access this resource.'),
       NotFound: errorResponseFor('NOT_FOUND: the resource does not exist or is not visible to the caller.'),
       Unavailable: errorResponseFor('UNAVAILABLE. Retry-After gives the delay for a temporary refusal. With code write_unconfirmed the header is absent and the write may have committed. Check the resource before retrying.', retryHeaders),
-      RateLimited: errorResponseFor('RATELIMITED: a request, complexity or endpoint budget is exhausted.', retryHeaders),
+      RateLimited: errorResponseFor('RATELIMITED. Hourly budgets apply independently. The list guard signals only by default. With refusal enabled, exceeding the list budget returns list headers. Retry the same cursor after at least Retry-After seconds.', listHeaders),
     },
     securitySchemes: {
       sessionCookie: { type: 'apiKey', in: 'cookie', name: 'flow_clone_session', description: 'First-party browser session (send X-Workspace-Key).' },

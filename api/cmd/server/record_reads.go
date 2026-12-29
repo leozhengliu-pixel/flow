@@ -26,7 +26,7 @@ func (s *server) syncRecords(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	values := r.URL.Query()
-	limit, err := syncPageNumber(values.Get("limit"), 100, 1, 100)
+	limit, err := syncPageNumber(values.Get("limit"), maxPageSize, 1, maxPageSize)
 	if err != nil {
 		writeSyncError(w, err)
 		return

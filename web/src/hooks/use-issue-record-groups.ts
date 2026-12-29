@@ -99,6 +99,11 @@ type FilterCounts = { reading: React.RefObject<boolean>; scope: string; issues: 
 
 type IssueGroupScope = Pick<BootstrapData, 'viewer' | 'workspace' | 'issueCollectionPaged' | 'issueCollectionRevision' | 'sync'>
 
+export function useIssueQueryGeneration(workspaceKey: string, filterCounts: boolean) {
+  const [filterKey, setFilterKey] = useState(filterCounts ? workspaceKey : '')
+  if (filterCounts && workspaceKey && workspaceKey !== filterKey) setFilterKey(workspaceKey)
+  return useIssueReadGeneration(workspaceKey || filterKey)
+}
 export function useIssueRecordGroups(data: IssueGroupScope | undefined, query?: IssueRecordGroupsInput, retryKey?: string, refreshKey?: string) {
   return useIssueRecordGroupBatch(data, query && [query], undefined, retryKey, undefined, refreshKey)?.[0]
 }
@@ -113,7 +118,7 @@ export function useIssueRecordGroupBatch(data: IssueGroupScope | undefined, quer
   const failed = useRef(false)
   const [retry, setRetry] = useState(0)
   const [result, setResult] = useState<{ scope: string; groups: IssueRecordGroup[][] }>()
-  const [generation, readController] = useIssueReadGeneration(workspaceKey)
+  const [generation, readController] = useIssueQueryGeneration(workspaceKey, filterIssues !== undefined)
   const scope = JSON.stringify([generation, data?.viewer.id, data?.workspace.id, workspaceKey, data?.sync?.authzEpoch, queryKey])
   const reading = useRef(false)
   const counts = filterIssues && queryKey ? { reading, scope, issues: filterIssues, revision: data?.issueCollectionRevision } : undefined

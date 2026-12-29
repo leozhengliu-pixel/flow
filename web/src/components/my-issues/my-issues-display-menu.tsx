@@ -9,7 +9,7 @@ import { DeferredMenu } from '@/components/ui/deferred-menu'
 import { FlowTooltip } from '@/components/ui/tooltip'
 import { usePhoneLayout } from '@/hooks/use-phone-layout'
 import type { MyIssuesDisplayOptions, MyIssuesGrouping, MyIssuesOrdering, MyIssuesProperty } from './my-issues-surface'
-import { GROUPING_LABELS, ORDERING_LABELS, chooseLabelGroup, defaultOrderDirection, defaultSubLabelGroupId, type LabelGroupOption } from '@/components/issue-explorer/issue-grouping'
+import { issueGroupLabel, type IssueGroupSummary, GROUPING_LABELS, ORDERING_LABELS, chooseLabelGroup, defaultOrderDirection, defaultSubLabelGroupId, type LabelGroupOption } from '@/components/issue-explorer/issue-grouping'
 import styles from './my-issues-display-menu.module.css'
 
 export interface MyIssuesDisplayMenuProps {
@@ -29,7 +29,7 @@ export interface MyIssuesDisplayMenuProps {
   /** Surfaces without an issue preview pane cannot offer the split layout. */
   hideSplit?: boolean
   /** Current groups for the Group ordering panel (the reference app ViewOptionsGroupsPanel): hide / show each group. */
-  groups?: { id: string; label: string; count: number }[]
+  groups?: IssueGroupSummary[]
   /** Parent labels offered by the "Label group" grouping; the grouping is hidden without any. */
   labelGroupOptions?: LabelGroupOption[]
   /** Footer actions (the reference app "Reset to view default" / "Save as default for view"). */
@@ -165,7 +165,7 @@ export function MyIssuesDisplayMenu({ hiddenProperties = [], availableGroupings,
           {!hideSplit && options.layout === 'split' && <button type="button" role="tab" aria-selected={options.layout === 'split'} onClick={() => change({ layout: 'split' })}><Columns2 size={13} />{t('Split')}</button>}
         </div>
 
-        <section className={styles.section} aria-label={t('Grouping options')}>
+        <section className={styles.section} data-display-section="grouping" aria-label={t('Grouping options')}>
           <div className={styles.groupingControl}>
             <span className={styles.rowLabel}>{t(options.layout === 'board' ? 'Columns' : 'Grouping')}</span>
             <div className={styles.groupingActions}>
@@ -198,14 +198,14 @@ export function MyIssuesDisplayMenu({ hiddenProperties = [], availableGroupings,
                 onClick={() => change({ orderDirection: direction === 'asc' ? 'desc' : 'asc' })}
                 data-ordering={options.ordering}
               ><span className={styles.desktopSortIcon}><ArrowDownUp size={14} /></span><PhoneSortIcon kind="ordering" /></button>
-              <SelectControl ariaLabel="Ordering" disabled={options.grouping === 'focus'} value={options.ordering} options={visibleOrderingOptions} onChange={ordering => change({ ordering, orderDirection: undefined })} />
+              <SelectControl ordering ariaLabel="Ordering" disabled={options.grouping === 'focus'} value={options.ordering} options={visibleOrderingOptions} onChange={ordering => change({ ordering, orderDirection: undefined })} />
             </div>
           </div>
           {(!phone || !myIssuesPhoneMenu) && <SwitchRow className={styles.recencyRow} label="Order completed by recency" checked={options.orderCompletedByRecency} onChange={orderCompletedByRecency => change({ orderCompletedByRecency })} />}
         </section>
         {extraActions && <section className={styles.section} aria-label={t('Additional options')}>{extraActions}</section>}
 
-        <section className={styles.section} aria-label={t('Visible issues')}>
+        <section className={styles.section} data-display-section="visible" aria-label={t('Visible issues')}>
           {!hideCompletedIssues && <SelectField label="Completed issues" value={options.completedWindow} options={completedOptions} onChange={completedWindow => change({ completedWindow })} />}
           {toggles.includes('triage') && <SwitchRow label="Show sub-issues" checked={options.showSubIssues} onChange={showSubIssues => change({ showSubIssues, nestedSubIssues: showSubIssues ? options.nestedSubIssues : false })} />}
           {toggles.includes('triage') && <SwitchRow label="Show triage issues" checked={options.showTriageIssues !== false} onChange={showTriageIssues => change({ showTriageIssues })} />}
@@ -214,7 +214,7 @@ export function MyIssuesDisplayMenu({ hiddenProperties = [], availableGroupings,
           {!toggles.includes('triage') && <SwitchRow label="Show sub-issues" checked={options.showSubIssues} onChange={showSubIssues => change({ showSubIssues, nestedSubIssues: showSubIssues ? options.nestedSubIssues : false })} />}
         </section>
 
-        <section className={styles.section} aria-label={t(options.layout === 'board' ? 'Board options' : 'List options')}>
+        <section className={styles.section} data-display-section={options.layout === 'board' ? 'board' : 'list'} aria-label={t(options.layout === 'board' ? 'Board options' : 'List options')}>
           <span className={styles.sectionLabel}>{t(options.layout === 'board' ? 'Board options' : 'List options')}</span>
           {options.layout === 'board' && <SwitchRow label="Show empty columns" checked={options.showEmptyGroups} onChange={showEmptyGroups => change({ showEmptyGroups })} />}
           {options.layout === 'board' && !hideSubGrouping && options.subGrouping !== 'none' && <SwitchRow label="Show empty rows" checked={Boolean(options.showEmptyRows)} onChange={showEmptyRows => change({ showEmptyRows })} />}
@@ -252,8 +252,8 @@ export function MyIssuesDisplayMenu({ hiddenProperties = [], availableGroupings,
             {groups.map(group => {
               const hidden = options.hiddenGroupIds.includes(group.id)
               // Generated group names (Focus buckets, default statuses) translate like the list headers; other names are data.
-              const groupLabel = t(group.label)
-              return <button key={group.id} type="button" className={styles.groupToggle} data-hidden={hidden || undefined} aria-pressed={!hidden} aria-label={`${hidden ? t('Show group') : t('Hide group')} ${groupLabel}`} onClick={() => change({ hiddenGroupIds: hidden ? options.hiddenGroupIds.filter(id => id !== group.id) : [...options.hiddenGroupIds, group.id] })}>
+              const groupLabel = issueGroupLabel(group, t)
+              return <button key={group.id} type="button" data-i18n-ignore className={styles.groupToggle} data-hidden={hidden || undefined} aria-pressed={!hidden} aria-label={`${hidden ? t('Show group') : t('Hide group')} ${groupLabel}`} onClick={() => change({ hiddenGroupIds: hidden ? options.hiddenGroupIds.filter(id => id !== group.id) : [...options.hiddenGroupIds, group.id] })}>
                 {hidden ? <EyeOff size={13}/> : <Eye size={13}/>}<span data-i18n-ignore>{groupLabel}</span><small>{group.count}</small>
               </button>
             })}
@@ -300,8 +300,9 @@ function SelectField<T extends string>({ className, disabled = false, label, onC
 /** A select choice; `heading` starts a captioned section ("Workspace", a team name) when it changes between options. */
 type SelectOption<T extends string> = { value: T; label: string; heading?: string; translatableHeading?: boolean }
 
-function SelectControl<T extends string>({ ariaLabel, disabled = false, onChange, options, value }: {
+function SelectControl<T extends string>({ ariaLabel, disabled = false, onChange, options, ordering, value }: {
   ariaLabel: string
+  ordering?: boolean
   disabled?: boolean
   onChange: (value: T) => void
   options: SelectOption<T>[]
@@ -312,7 +313,7 @@ function SelectControl<T extends string>({ ariaLabel, disabled = false, onChange
   const [open, setOpen] = useState(false)
   const selected = options.find(option => option.value === value)
   const optionText = (option: SelectOption<T>) => option.heading === undefined ? t(option.label) : <span data-i18n-ignore>{option.label}</span>
-  const trigger = <button type="button" role="combobox" dir="ltr" aria-autocomplete="none" aria-expanded={open} disabled={disabled} data-disabled={disabled ? '' : undefined} className={styles.selectTrigger} aria-label={t(ariaLabel)}>
+  const trigger = <button type="button" role="combobox" dir="ltr" aria-autocomplete="none" aria-expanded={open} disabled={disabled} data-disabled={disabled ? '' : undefined} className={styles.selectTrigger} data-display-ordering={ordering} aria-label={t(ariaLabel)}>
     <span style={{ pointerEvents: 'none' }}>{selected && optionText(selected)}</span>
     <span aria-hidden="true"><span className={styles.desktopSelectChevron}><CompactSelectChevron /></span><span className={styles.phoneSelectChevron}><ChevronDown size={12} aria-hidden="true" /></span></span>
   </button>

@@ -17,7 +17,7 @@ import (
 )
 
 const agentSessionField = "agentSessions"
-const AgentHistoryPageSize = 200
+const AgentHistoryPageSize = domain.MaxListPageSize
 
 // ErrStoredValueInvalid marks a complete value that cannot be decoded within its fixed limit.
 var ErrStoredValueInvalid = errors.New("invalid stored value")

@@ -294,7 +294,8 @@ function InboxPhoneFilterMenu({ open, onOpenChange, options, onToggle }: {
   >
     <Command key={property ?? 'properties'} label={t('Add filter')} className="inbox-phone-menu-content">
       <div className="phone-menu-search">
-        <Command.Input autoFocus aria-label={t('Command menu')} placeholder={t(property ? 'Filter…' : 'Add Filter…')} value={query} onValueChange={setQuery}/>
+        {/* PhoneMenu records the trigger before focusing the first input. Only the replacement needs autofocus. */}
+        <Command.Input autoFocus={!!property} aria-label={t('Command menu')} placeholder={t(property ? 'Filter…' : 'Add Filter…')} value={query} onValueChange={setQuery}/>
       </div>
       <Command.List>
         {property ? ordered.map(option => <Command.Item

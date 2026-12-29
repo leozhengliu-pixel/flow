@@ -54,7 +54,7 @@ export function SidebarItemMenu({ entry, href, children }: { entry?: SidebarEntr
       ? <ContextMenu.Item onSelect={() => navigate(context.agentHref)}><Plus className="sidebar-item-menu-icon" /><span>{t('New chat')}</span></ContextMenu.Item>
       : undefined
   const trigger = <span className="sidebar-item-menu-trigger" style={{ WebkitTouchCallout: 'none' }}>{children}</span>
-  return <DeferredMenu trigger={trigger}>{slot => (
+  return <DeferredMenu contextMenu trigger={trigger}>{slot => (
     <ContextMenu.Root onOpenChange={open => { if (!open) setFilter('') }}>
       <ContextMenu.Trigger asChild>{slot}</ContextMenu.Trigger>
       <ContextMenu.Portal>

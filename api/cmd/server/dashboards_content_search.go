@@ -105,9 +105,7 @@ func opaqueID(prefix string) string {
 
 func contentPageBounds(r *http.Request, total int) (int, int) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	if limit < 1 || limit > 100 {
-		limit = 30
-	}
+	limit = listPageSize(r, limit, 30)
 	offset := 0
 	if cursor := r.URL.Query().Get("cursor"); cursor != "" {
 		if raw, err := base64.RawURLEncoding.DecodeString(cursor); err == nil {
@@ -1708,9 +1706,7 @@ func (s *server) semanticSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	if limit < 1 || limit > 100 {
-		limit = 30
-	}
+	limit = listPageSize(r, limit, 30)
 	candidateLimit := min(max(limit*4, 40), 200)
 	types := searchTypes(r.URL.Query().Get("types"))
 	if types["document"] && !s.authorizeAfterSearchCheckpoints(w, r, scope.Workspace) {

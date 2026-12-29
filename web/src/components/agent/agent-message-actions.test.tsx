@@ -202,3 +202,12 @@ describe('agent reply and message actions', () => {
     await waitFor(() => expect(api.createAgentSessionFeedback).toHaveBeenCalledWith('session-q', 'Great chat'))
   })
 })
+
+it('uses the floating panel tone on first keyboard focus of a message action', async () => {
+  render(<I18nProvider><div data-tooltip-raised="">
+    <AgentUserMessageActions content="Question" onEdit={vi.fn()}/>
+  </div></I18nProvider>, { reactStrictMode: true })
+  await userEvent.tab({ shift: true })
+  expect(screen.getByRole('button', { name: 'Edit message' })).toHaveFocus()
+  expect(screen.getByRole('tooltip')).toHaveClass('flow-tooltip-content--raised')
+})

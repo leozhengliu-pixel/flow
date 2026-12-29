@@ -258,7 +258,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/advanced_features.go": "a547df91eba7c42069cb8f4733a351c7e9644466770f93783f587670a085f514",
 		"../../cmd/server/loop_settings.go":     "361b730dfef0e64732600c547696de5d3ac84be49b6c9465cad13101f02d2a1f",
 		// Dashboard counts keep the same metadata and SQL reader through the final widget.
-		"../../cmd/server/dashboards_content_search.go": "b6ef8fafb8934f546d64d86a33140ab3d7adc9d2516937afbe357672a83aac50",
+		"../../cmd/server/dashboards_content_search.go": "f48bcc9e159d0260c553d5874e8520dc6a1e0b5722f5d1cf7fc85d8092261c8d",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
 		"../../cmd/server/main.go":               "a2e94a83c4c5351069360822e8f181302d3853cc3869c6cb5bb4ee6b0d545481",
@@ -385,7 +385,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The compatibility projection borrows only a same-workspace snapshot.
 		// Split deployments use the snapshot-aware reader even before a local install.
 		"directory_reads.go": "99d682306e3b5fff301985b675513628de2a950cc0bc4ac82a48cc4e96d4f362",
-		"../../cmd/server/internal_record_requirements.go": "2f992dd89f37ea70e71e320f246e64788717ee424572cf2ebd5122920374043b",
+		"../../cmd/server/internal_record_requirements.go": "bbf93e53993dcd35add3d3abc3fd77603c77b2a32c2e020bd78c8980f8ffd0d8",
 		"read_leaf_rows.go": "45c2d9bd63bd19145b8c48771aad80470efa4d75d051449d4b4644a09b50e05f",
 		// Initiative updates check the source and linked team grants at the same stamp as detail.
 		"resource_authorization_read.go": "ada75b2111ffb3149adb1aa8b69962cf4bdecc486f1246d96730b8b4d698f36e",

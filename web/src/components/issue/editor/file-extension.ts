@@ -5,7 +5,7 @@ import { formatFileSize } from '@/lib/format-file-size'
 import { openPdfViewer } from '@/components/editor/pdf/pdf-bridge'
 import { copyFileLink, copyPdfLink, downloadPdf, isPdfFile } from '@/components/editor/pdf/pdf-file-actions'
 import { createFileToolbar, createPdfPreview } from '@/components/editor/pdf/pdf-card'
-import { deleteIcon, downloadIcon, linkIcon, openDescriptionMenu } from './image-extension'
+import { closeImageContextMenu, deleteIcon, downloadIcon, linkIcon, openDescriptionMenu } from './image-extension'
 import { DescriptionAudio, DescriptionUploading, DescriptionVideoPlayer } from './description-media'
 import { markUploadStarted } from '@/lib/upload-progress'
 import { mountReact } from './mount-react'
@@ -104,7 +104,7 @@ export const DescriptionFile = Node.create({
         event.stopPropagation()
         const pos = getPos()
         if (typeof pos === 'number') editor.chain().focus().setNodeSelection(pos).run()
-        openDescriptionMenu(event.clientX, event.clientY, [
+        openDescriptionMenu(dom, event.clientX, event.clientY, [
           { label: 'Copy link', icon: linkIcon(), run: copyLink },
           { label: 'Download', icon: downloadIcon(), run: () => downloadPdf(href, fileName) },
           'separator',
@@ -149,10 +149,11 @@ export const DescriptionFile = Node.create({
         dom,
         update(updated) {
           if (updated.type.name !== 'file') return false
+          if (updated.attrs.src !== href) closeImageContextMenu(dom)
           apply(updated.attrs)
           return true
         },
-        destroy() { preview.destroy(); audioMount.unmount(); uploadingMount.unmount() },
+        destroy() { closeImageContextMenu(dom); preview.destroy(); audioMount.unmount(); uploadingMount.unmount() },
       }
     }
   },
@@ -204,7 +205,7 @@ export const DescriptionVideo = Node.create({
         if (typeof pos === 'number') editor.chain().focus().setNodeSelection(pos).run()
         const src = String(node.attrs.src ?? '')
         const stamp = Math.floor(dom.querySelector('video')?.currentTime ?? 0)
-        openDescriptionMenu(event.clientX, event.clientY, [
+        openDescriptionMenu(dom, event.clientX, event.clientY, [
           { label: 'Copy link', icon: linkIcon(), run: () => void copyFileLink(src) },
           { label: 'Copy link at timestamp', icon: linkIcon(), run: () => void copyFileLink(`${src}#t=${stamp}`) },
           { label: 'Download', icon: downloadIcon(), run: () => downloadPdf(src, String(node.attrs.title ?? 'video')) },

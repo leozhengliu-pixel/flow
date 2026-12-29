@@ -89,3 +89,40 @@ describe('issue group header', () => {
     expect(await screen.findByRole('tooltip')).toHaveTextContent('to expand group')
   })
 })
+
+it('keeps first keyboard creation with the latest group when its rows change', async () => {
+  const previous = vi.fn(), current = vi.fn()
+  const page = (create: (value: MyIssuesGroupData) => void, id: string) => <I18nProvider>
+    <MyIssuesGroupHeader collapsed={false} createIssueLabel="Create" group={{ ...group, id }} onCreateIssue={create}/>
+  </I18nProvider>
+  const view = render(page(previous, 'old'), { reactStrictMode: true })
+  const trigger = screen.getByRole('button', { name: 'Create' })
+  trigger.focus()
+  view.rerender(page(current, 'current'))
+  expect(trigger).toHaveFocus()
+  await userEvent.keyboard('{Enter}')
+  expect(current).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'current' }))
+  expect(previous).not.toHaveBeenCalled()
+})
+
+it('names the group estimate in Chinese', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  renderHeader({ estimateSum: 8 })
+  expect(screen.getByRole('button', { name: '8 个估算点' })).toBeVisible()
+})
+
+it('preserves a custom workflow name in the Chinese list', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  renderHeader({ group: { ...group, label: 'Review', state: { id: 'custom', type: 'started', name: 'Review', color: '#555' } } })
+  expect(screen.queryByText('Review')).toBeVisible()
+})
+
+it('uses singular labels for one point and one issue on the list toggle', () => {
+  renderHeader({ group: { ...group, totalCount: 1 }, estimateSum: 1 })
+  const points = document.querySelector('[data-my-issues-group-count="points"]')!
+  expect.soft(points).toHaveAccessibleName('1 estimate point')
+  fireEvent.click(points)
+  expect(document.querySelector('[data-my-issues-group-count="issues"]')).toHaveAccessibleName('1 issue')
+})

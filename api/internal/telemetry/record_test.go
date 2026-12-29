@@ -327,3 +327,15 @@ func TestMCPSlowRequestBeforeDispatch(t *testing.T) {
 		}
 	}
 }
+
+func TestListReadSignalCounter(t *testing.T) {
+	rec := &Recorder{instruments: newInstruments(1)}
+	rec.RecordListReadSignal()
+	rec.RecordListReadSignal()
+	for key, count := range rec.instruments.count {
+		if spec := measurements[key.measure]; spec.name == "flow.api.list_read.signals" && spec.form == counter && count == 2 && key.labels == (labels{}) {
+			return
+		}
+	}
+	t.Fatalf("unexpected counter %v", rec.instruments.count)
+}

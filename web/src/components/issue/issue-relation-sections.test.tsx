@@ -53,6 +53,15 @@ describe('IssueRelationSections', () => {
     expect(document.querySelector('.issue-relation-section')).toBeNull()
   })
 
+  it('localizes a related issue status preview', async ({ onTestFinished }) => {
+    localStorage.setItem('flow:locale', 'zh-CN')
+    onTestFinished(() => localStorage.removeItem('flow:locale'))
+    const state = { ...blocker.state, type: 'unstarted' as const, name: 'Todo' }
+    renderSections(main, { issues: [main, { ...blocker, state }] })
+    await userEvent.hover(screen.getByRole('link', { name: 'Blocker issue' }))
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('待办')
+  })
+
   it.each([0, 3])('only shows an assigned priority in the hover preview (%s)', async priority => {
     renderSections(main, { issues: [main, { ...blocker, priority }, blocked, relatedOld, relatedNew, duplicate] })
     await userEvent.hover(screen.getByRole('link', { name: 'Blocker issue' }))

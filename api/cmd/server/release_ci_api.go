@@ -409,6 +409,9 @@ func (s *server) releaseCIRecentReleases(w http.ResponseWriter, r *http.Request)
 		}
 		limit = parsed
 	}
+	if !s.allowList(w, r, workspace, s.countList(r, "release", releaseAccessKeySecret(r), limit)) {
+		return
+	}
 	data, found := s.store.WorkspaceMetadata(workspace)
 	pipeline := releasePipelineByID(&data, pipelineID)
 	if !found || pipeline == nil {

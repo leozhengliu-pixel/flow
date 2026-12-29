@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -184,15 +184,24 @@ describe('workspace teams directory', () => {
       customers: [], customerRequests: [], favorites: [], invitations: [], members: [],
     } as unknown as Partial<BootstrapData>)
   }
-  const teamsPage = (data: BootstrapData) => {
+  const teamsPage = (data: BootstrapData, onNavigateTeam = vi.fn()) => {
     const noop = vi.fn()
     return <I18nProvider><MemoryRouter><WorkspaceDirectoryPage
-      kind="teams" data={data} onOpenSidebar={noop} onNavigateTeamMembers={noop} onNavigateMember={noop} onNavigateTeam={noop}
+      kind="teams" data={data} onOpenSidebar={noop} onNavigateTeamMembers={noop} onNavigateMember={noop} onNavigateTeam={onNavigateTeam}
       onNavigateTeamProjects={noop} onNavigateTeamCycles={noop} onNavigateTeamsSettings={noop} onNewTeam={noop}
       onCreateCustomer={vi.fn()} onUpdateCustomer={vi.fn()} onDeleteCustomer={vi.fn()} onOpenCustomer={noop} onReload={vi.fn().mockResolvedValue(undefined)}
     /></MemoryRouter></I18nProvider>
   }
   const renderTeams = (data = teamsData()) => render(teamsPage(data))
+
+  it('keeps the directory team name and title in Chinese', () => {
+    localStorage.setItem('flow:locale', 'zh-CN')
+    const data = teamsData()
+    const { container } = renderTeams({ ...data, teams: [{ ...data.teams[0], name: 'Retired' }] })
+    const identity = container.querySelector('.workspace-team-identity')
+    expect.soft(identity).toHaveTextContent('Retired')
+    expect(identity).toHaveAttribute('title', 'Retired')
+  })
 
   it('skips retained team glyphs during directory search and uses the refreshed first menu', async () => {
     const user = userEvent.setup()
@@ -218,6 +227,14 @@ describe('workspace teams directory', () => {
       await user.click(screen.getByText('Unfavorite'))
       expect(toggle).toHaveBeenCalledWith(current, 'team', team.id, undefined, true)
     } finally { glyph.mockRestore(); toggle.mockRestore() }
+  })
+
+  it('opens the team row menu on a standalone click without navigating to the team', () => {
+    const navigate = vi.fn()
+    render(teamsPage(teamsData(), navigate))
+    fireEvent.click(screen.getAllByLabelText('Open menu')[0])
+    expect(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Favorite' })).toHaveFocus()
+    expect(navigate).not.toHaveBeenCalled()
   })
 
   it('uses the reference app\'s header, search and default columns', () => {
@@ -367,4 +384,12 @@ describe('workspace teams directory', () => {
     expect(within(header).queryByText('Cycle')).not.toBeInTheDocument()
     expect(screen.getByText('ENG')).toBeInTheDocument()
   })
+})
+
+it('localizes the member team action while keeping the team name', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const { container } = renderMembers(membersData({ teams: [{ ...makeBootstrap().teams[0], id: 'team-1', name: 'Retired' }] }))
+  const button = container.querySelector('button[title="Retired"]')
+  expect(button).toHaveAccessibleName('打开团队 Retired')
 })

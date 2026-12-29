@@ -156,7 +156,7 @@ export function ConnectorMenu({
                     <span>{item.label}</span>
                     <small>
                       {item.children
-                        ? `${item.children.length} connectors`
+                        ? t("{count} connectors").replace("{count}", () => String(item.children?.length))
                         : item.id === "glean"
                           ? "Configure…"
                           : item.url.replace("https://", "")}

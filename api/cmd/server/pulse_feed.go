@@ -19,7 +19,6 @@ import (
 
 const (
 	pulseFeedDefaultLimit = 30
-	pulseFeedMaxLimit     = 100
 	// pulseUnreadCap bounds the unread scan; the sidebar shows "99+" anyway.
 	pulseUnreadCap = 100
 	// pulseUnreadLookback applies when the viewer never opened Pulse.
@@ -618,7 +617,7 @@ func (s *server) getPulseFeed(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid limit")
 			return
 		}
-		query.Limit = min(limit, pulseFeedMaxLimit)
+		query.Limit = listPageSize(r, limit)
 	}
 	config, err := parsePulseFilterConfig(values.Get("filter"), values.Get("match"))
 	if err != nil {

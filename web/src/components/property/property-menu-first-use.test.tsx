@@ -143,3 +143,11 @@ it('updates a bound button and drops its dialog and id when removed', async () =
   await userEvent.click(screen.getByRole('option'))
   expect(change).toHaveBeenCalledWith('1')
 })
+
+it('mounts the label picker already open on first keyboard activation', async () => {
+  render(<I18nProvider><PropertyMenu kind="labels" label="Labels" options={options} trigger="High"/></I18nProvider>)
+  await userEvent.tab()
+  await userEvent.keyboard('{Enter}')
+  expect(screen.getByRole('dialog')).toBeVisible()
+  expect(vi.mocked(Popover.Root).mock.calls[0][0].open).toBe(true)
+})

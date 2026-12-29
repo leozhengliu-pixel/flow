@@ -27,6 +27,8 @@ import { useDesktopLayout } from '@/hooks/use-desktop-layout'
 import { useIssuesById } from '@/components/issue/use-issues-by-id'
 import { CalendarIcon, CycleIcon, LabelIcon, PriorityIcon, ProjectIcon, StatusIcon } from '@/components/issue/issue-icons'
 import { issuePath, memberProfileHandle, memberProfilePath } from '@/lib/app-routes'
+import { DeferredMenu } from '@/components/ui/deferred-menu'
+import { DeferredTooltip } from '@/components/ui/deferred-tooltip'
 import { FlowTooltip } from '@/components/ui/tooltip'
 import { activityExpandedTimeLabel, activityTimeLabel, issueActivityEntries, withoutSessionDelegations, type ActivityValue, type IssueActivityEntry, type ActivityContext, type ActivityPart } from './issue-activity-model'
 import { MentionReference } from '@/components/editor/mentions/mention-reference'
@@ -97,7 +99,7 @@ export function ActivityTimeline({
     return user === comment.user && botActor === comment.botActor ? comment : { ...comment, user, botActor }
   })
   const printing = useEditorPrinting()
-  const commentActions = useCommentActions(parentType === 'issue' ? parentId : undefined, comments.map(comment => `${comment.id}:${comment.version}`).join(','), viewerId)
+  const commentActions = useCommentActions(parentType === 'issue' ? parentId : undefined, records, viewerId)
   const now = useCurrentTimeMs(30_000)
   const agentCommentIds = useAgentCommentThreadIds()
   const standaloneSessions = useStandaloneAgentSessions()
@@ -269,11 +271,7 @@ const CommentThread = memo(function CommentThread({
             </a>
             {item.editedAt && <span>{t('(edited)')}</span>}
             <div className="comment-card__actions">
-              <EmojiPicker align="end" onSelect={(emoji) => onReaction(item.id, emoji)}>
-                <button type="button" aria-label="Add reaction">
-                  <SmilePlus size={14} />
-                </button>
-              </EmojiPicker>
+              <CommentReaction onSelect={emoji => onReaction(item.id, emoji)}/>
               <CommentMenu
                 id={item.id}
                 own={item.user.id === viewerId}
@@ -328,11 +326,7 @@ const CommentThread = memo(function CommentThread({
               </a>
               {reply.editedAt && <span>{t('(edited)')}</span>}
               <div className="comment-card__actions">
-                <EmojiPicker align="end" onSelect={(emoji) => onReaction(reply.id, emoji)}>
-                  <button type="button" aria-label="Add reaction">
-                    <SmilePlus size={14} />
-                  </button>
-                </EmojiPicker>
+                <CommentReaction onSelect={emoji => onReaction(reply.id, emoji)}/>
                 <CommentMenu
                   id={reply.id}
                   own={reply.user.id === viewerId}
@@ -453,13 +447,13 @@ function ActivityRow({ event, description, context, now, longTime = false }: { e
       {event.tooltip && <span className="activity-info" title={event.tooltip}><Info size={10}/></span>}
       <span className="activity-time">
         <span className="activity-dot">·</span>
-        <FlowTooltip side="top" label={absoluteTime}><a href={`${page}#activity-${event.id}`} aria-label={absoluteTime} onClick={async click => {
+        <DeferredTooltip side="top" label={absoluteTime}><a href={`${page}#activity-${event.id}`} aria-label={absoluteTime} onClick={async click => {
           click.preventDefault(); click.stopPropagation()
           await navigator.clipboard.writeText(click.currentTarget.href)
           toast.success(t('Link to activity item copied to clipboard'))
         }}>
           <time dateTime={event.createdAt}>{longTime ? activityExpandedTimeLabel(event.createdAt, now, locale) : activityTimeLabel(event.createdAt, now, locale)}</time>
-        </a></FlowTooltip>
+        </a></DeferredTooltip>
       </span>
     </p>
   )
@@ -587,6 +581,18 @@ function ActivityEventIcon({ event, context }: { event: ActivityEvent & Partial<
   return phone ? <span className="activity-actor-avatar">{avatar}</span> : card
 }
 
+function CommentButton(props: ComponentProps<'button'>) {
+  return <button type="button" aria-expanded={false} onContextMenu={event => {
+    event.preventDefault()
+    event.currentTarget.click()
+  }} {...props}/>
+}
+
+function CommentReaction({ onSelect }: Pick<ComponentProps<typeof EmojiPicker>, 'onSelect'>) {
+  const trigger = <CommentButton aria-label="Add reaction" aria-haspopup="dialog"><SmilePlus size={14}/></CommentButton>
+  return <DeferredMenu trigger={trigger}>{slot => <EmojiPicker align="end" onSelect={onSelect}>{slot}</EmojiPicker>}</DeferredMenu>
+}
+
 export function CommentMenu({
   id,
   own,
@@ -616,14 +622,17 @@ export function CommentMenu({
   const page = useActivityPage()
   const { t } = useI18n()
   const following = thread ? thread.state === 'subscribed' || (thread.participating && thread.state !== 'muted') : false
-  return (
+  const phone = usePhoneLayout()
+  const trigger = <CommentButton className={triggerClassName} aria-label="Comment options" aria-haspopup={phone ? 'dialog' : 'menu'}
+    onClick={phone ? event => event.currentTarget.focus({ preventScroll: true }) : undefined}>
+    <Ellipsis size={iconSize}/>
+  </CommentButton>
+  return <DeferredMenu trigger={trigger}>{slot => (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button type="button" className={triggerClassName} aria-label="Comment options">
-          <Ellipsis size={iconSize} />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent className="comment-options" align="end">
+      <DropdownMenuTrigger asChild>{slot}</DropdownMenuTrigger>
+      <DropdownMenuContent className="comment-options" align="end" onCloseAutoFocus={event => {
+        if (document.activeElement?.closest('.emoji-picker[data-state="open"]')) event.preventDefault()
+      }}>
         <DropdownMenuItem onSelect={() => void navigator.clipboard.writeText(new URL(`${page}#comment-${id}`, location.href).href)}>
           <Copy size={14} />
           Copy link to comment
@@ -685,7 +694,7 @@ export function CommentMenu({
         )}
       </DropdownMenuContent>
     </DropdownMenu>
-  )
+  )}</DeferredMenu>
 }
 
 export function DeleteCommentDialog({

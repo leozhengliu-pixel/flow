@@ -32,6 +32,7 @@ import { useRowDirectory, RowLabelsContext, useIssueRowActions, useIssueRowShort
 import { EstimateChip, EstimateIcon } from '@/components/issue/estimate-icon'
 import { formatEstimatePoints, sumEstimatePoints, teamUsesEstimates } from '@/lib/estimates'
 import { useListGroupCountMode } from '@/lib/list-group-count-mode'
+import { workflowStateName } from '@/lib/team-workflow'
 import { useTeamStatusOptions } from './use-team-status-options'
 import { useIdentifierColumnWidth } from './identifier-column'
 import { teamHasWorkflowState, teamWorkflowStates } from '@/lib/team-workflow'
@@ -59,7 +60,7 @@ import { PersonHover } from '@/components/property/person-info'
 import { isPeopleProperty } from '@/lib/people'
 import { RowMenuContext, type RowMenuMoves, usePropertyCommand } from '@/components/property/use-property-command'
 import { IssueWidgetAdornments } from '@/components/issues-split-view'
-import { EMPTY_LINES, nestedLinesByIssue } from '@/components/issue-explorer/issue-grouping'
+import { EMPTY_LINES, issueGroupLabel, nestedLinesByIssue } from '@/components/issue-explorer/issue-grouping'
 import { CODING_STATE_LABELS } from '@/components/coding-sessions/coding-session-model'
 import { useOptionalTranslate } from '@/i18n/i18n'
 import { usePhoneLayout } from '@/hooks/use-phone-layout'
@@ -181,6 +182,7 @@ export interface MyIssuesRowData {
   linkCount?: number
   pullRequestCount?: number
   /** LS-0359 — dominant linked PR lifecycle for row chrome. */
+  mixedPullRequestStates?: boolean
   pullRequestLifecycle?: 'open' | 'inReview' | 'approved' | 'merged' | 'closed' | 'draft'
   blockedByCount?: number
   blockingCount?: number
@@ -276,13 +278,13 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
     return [...(hideGroupHeaders ? [] : [...parent, header]), ...group.issues.map((issue, index) => ({ key: `issue:${group.id}:${issue.id}`, kind: 'issue' as const, issue, nestedLines: nestedLines.get(issue.id) ?? EMPTY_LINES, groupEnd: index === group.issues.length - 1 }))]
   }), [collapsedGroupIds, groups, hideGroupHeaders, nestedSubIssues])
   const [localMoves] = useState<RowMenuMoves>(() => new Map())
-  const moves = useContext(RowMenuContext)?.moves ?? localMoves
-  // Only transfer menus between unique appearances of an issue.
+  const reloadMoves = useContext(RowMenuContext)?.moves
+  // Reloads follow the exact group row. Local moves can follow a unique issue across groups.
   const menuMoves = useMemo(() => {
     const rows = new Map<string, RowMenuMoves | undefined>()
-    for (const group of groups) for (const { id } of group.issues) rows.set(id, rows.has(id) ? undefined : moves)
+    for (const group of groups) for (const { id } of group.issues) rows.set(id, rows.has(id) ? undefined : localMoves)
     return rows
-  }, [groups, moves])
+  }, [groups, localMoves])
   useSelectHoveredRowWithX(entries, selectedIds, onSelectIssue)
   const desktopList = useDesktopLayout()
   const listId = useId()
@@ -304,7 +306,7 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
     ? <div style={{ paddingBottom: entry.collapsed ? 4 : 2 }}><MyIssuesGroupHeader collapsed={entry.collapsed} createIssueLabel={createIssueLabel} group={entry.group} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(entry.group)}/></div>
     : entry.kind === 'group'
     ? <div style={{ paddingBottom: (entry.collapsed ? desktopList : !entry.group.issues.length) ? 4 : 2 }}><MyIssuesGroupHeader collapsed={entry.collapsed} createIssueLabel={createIssueLabel} group={entry.group} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(entry.group)}/></div>
-    : <div style={{ paddingBottom: entry.groupEnd ? 2 : 0 }}><MyIssuesRow menuMoves={menuMoves.get(entry.issue.id)} issue={entry.issue} milestoneOverdue={overdue(entry.issue.rawMilestoneDate)} active={activeIssueId === entry.issue.id} selected={selectedIds.has(entry.issue.id)} displayProperties={displayProperties} nestedLines={entry.nestedLines} propertyOptions={propertyOptions} mutationError={mutationErrors.get(entry.issue.id)} {...actions}/></div>
+    : <div style={{ paddingBottom: entry.groupEnd ? 2 : 0 }}><MyIssuesRow menuId={reloadMoves && entry.key} menuMoves={menuMoves.get(entry.issue.id)} reloadMoves={reloadMoves} issue={entry.issue} milestoneOverdue={overdue(entry.issue.rawMilestoneDate)} active={activeIssueId === entry.issue.id} selected={selectedIds.has(entry.issue.id)} displayProperties={displayProperties} nestedLines={entry.nestedLines} propertyOptions={propertyOptions} mutationError={mutationErrors.get(entry.issue.id)} {...actions}/></div>
   if (virtual) return <>{identifierColumn.probe}<Virtuoso {...focus}
     id={identifierTarget}
     className={styles.virtualList}
@@ -332,7 +334,7 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
       return <section className={styles.group} data-collapsed={collapsed || undefined} key={group.id} aria-labelledby={hideGroupHeaders ? undefined : `my-issues-group-${group.id}`} data-subgroup={group.parentGroupId ? true : undefined}>
         {parentGroup && <MyIssuesGroupHeader collapsed={parentCollapsed} createIssueLabel={createIssueLabel} group={parentGroup} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(parentGroup)}/>}
         {!parentCollapsed && !hideGroupHeaders && <MyIssuesGroupHeader collapsed={collapsed} createIssueLabel={createIssueLabel} group={group} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(group)}/>}
-        {!collapsed && !parentCollapsed && <div>{group.issues.map(issue => <MyIssuesRow key={issue.id} menuMoves={menuMoves.get(issue.id)} issue={issue} milestoneOverdue={overdue(issue.rawMilestoneDate)} active={activeIssueId === issue.id} selected={selectedIds.has(issue.id)} displayProperties={displayProperties} nestedLines={nestedLines.get(issue.id)??EMPTY_LINES} propertyOptions={propertyOptions} mutationError={mutationErrors.get(issue.id)} {...actions}/>)}</div>}
+        {!collapsed && !parentCollapsed && <div>{group.issues.map(issue => <MyIssuesRow key={issue.id} menuId={reloadMoves && `issue:${group.id}:${issue.id}`} menuMoves={menuMoves.get(issue.id)} reloadMoves={reloadMoves} issue={issue} milestoneOverdue={overdue(issue.rawMilestoneDate)} active={activeIssueId === issue.id} selected={selectedIds.has(issue.id)} displayProperties={displayProperties} nestedLines={nestedLines.get(issue.id)??EMPTY_LINES} propertyOptions={propertyOptions} mutationError={mutationErrors.get(issue.id)} {...actions}/>)}</div>}
       </section>
     })}
   </div>
@@ -378,30 +380,28 @@ export function MyIssuesGroupHeader({ collapsed, createIssueLabel, group, estima
     document.addEventListener('keydown', keydown)
     return () => document.removeEventListener('keydown', keydown)
   }, [hovered, canToggle])
-  // Status groups translate like the status picker does: the default workflow names have a Chinese entry, a renamed one stays as typed.
-  const translatable = Boolean(group.translatableLabel || group.state)
   const labelColors = useLabelColors()
   // A label or label group bucket (sub-groups carry "parent::child" ids): never a status icon, even on phones.
   const labelGrouping = /^label(group)?-/.test(group.id.split('::').at(-1) ?? '')
-  const label = translatable ? translate(group.label) : group.label
+  const label = issueGroupLabel(group, translate)
   const collapseButton = <button className={styles.collapseButton} aria-label={collapsed ? 'Expand group' : 'Collapse group'} aria-expanded={!collapsed} onClick={event => { if (event.altKey && menuActions.onCollapseAll) menuActions.onCollapseAll(); else toggle?.() }}><ChevronDown className={styles.groupChevron} size={12}/><svg className={styles.groupCaret} width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.75194 10.6239C6.41861 10.8183 6 10.5779 6 10.192V5.80802C6 5.42212 6.41861 5.18169 6.75194 5.37613L10.5096 7.56811C10.8404 7.76105 10.8404 8.23895 10.5096 8.43189L6.75194 10.6239Z" fill="currentColor"/></svg></button>
   const issueCount = group.totalCount ?? group.issues.length
   // The reference shows the estimate total beside the points icon when the team uses estimates, or just the count; clicking switches.
   const countMode = estimateSum === undefined ? <span className={styles.groupCount}>{issueCount}</span> : countChoice === 'points'
-    ? <FlowTooltip key="points" raised label={<span><span className="flow-tooltip-row">{translate('Estimate points')}</span><span className="flow-tooltip-row">{translate('Click to show issue counts')}</span></span>}><button type="button" className={`estimate-chip ${styles.groupEstimate}`} aria-label={`${estimateSum} estimate points`} data-my-issues-group-count="points" onClick={() => setCountChoice('issues')}><EstimateIcon size={14}/><span className="estimate-chip__value">{formatEstimatePoints(estimateSum)}</span></button></FlowTooltip>
-    : <FlowTooltip key="issues" raised label={<span><span className="flow-tooltip-row">{translate('Issue count')}</span><span className="flow-tooltip-row">{translate('Click to show estimate points')}</span></span>}><button type="button" className={styles.groupCountButton} aria-label={`${issueCount} issues`} data-my-issues-group-count="issues" onClick={() => setCountChoice('points')}>{issueCount}</button></FlowTooltip>
+    ? <FlowTooltip key="points" raised label={<span><span className="flow-tooltip-row">{translate('Estimate points')}</span><span className="flow-tooltip-row">{translate('Click to show issue counts')}</span></span>}><button type="button" className={`estimate-chip ${styles.groupEstimate}`} aria-label={translate(estimateSum === 1 ? '{count} estimate point' : '{count} estimate points').replace('{count}', () => formatEstimatePoints(estimateSum))} data-my-issues-group-count="points" onClick={() => setCountChoice('issues')}><EstimateIcon size={14}/><span className="estimate-chip__value">{formatEstimatePoints(estimateSum)}</span></button></FlowTooltip>
+    : <FlowTooltip key="issues" raised label={<span><span className="flow-tooltip-row">{translate('Issue count')}</span><span className="flow-tooltip-row">{translate('Click to show estimate points')}</span></span>}><button type="button" className={styles.groupCountButton} aria-label={translate(issueCount === 1 ? '1 issue' : `${issueCount} issues`)} data-my-issues-group-count="issues" onClick={() => setCountChoice('points')}>{issueCount}</button></FlowTooltip>
   const icon = group.state ?? (desktop || labelGrouping ? undefined : group.issues[0]?.state)
   const iconType = (desktop || labelGrouping) && !group.state && !group.id.startsWith('statustype-') ? undefined : group.stateType
   const canCreate = Boolean(group.createContext || group.stateType)
   return useDepsSnapshot([collapsed, toggle, create, canCreate, createIssueLabel, menuActions.onCollapseAll,
-    menuActions.onHideGroup, menuActions.onSelectAll, label, translate, translatable, labelColors, group.id,
+    menuActions.onHideGroup, menuActions.onSelectAll, label, translate, group.translatableLabel, labelColors, group.id,
     group.labelPrefix, group.parentGroupId, group.color, icon, iconType, issueCount, estimateSum, countChoice], () =>
     <IssueGroupContextMenu collapsed={collapsed} onCollapse={toggle} {...menuActions}><header className={styles.groupHeader} data-subgroup={group.parentGroupId ? true : undefined} data-label-color={group.color ? true : undefined} data-label-grouping={labelGrouping || undefined} style={group.color ? { '--group-label-color': labelColors.dot(group.color), '--group-label-tint': labelColors.tint(group.color) } as CSSProperties : undefined} data-my-issues-group-header onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
     {toggle ? <FlowTooltip raised label={<span className="flow-tooltip-rows">
       <span className="flow-tooltip-row"><TooltipShortcut value="T"/>{translate(collapsed ? 'to expand group' : 'to collapse group')}</span>
       {menuActions.onCollapseAll && <span className="flow-tooltip-row"><TooltipShortcut value="⌥ Click"/>{translate('to collapse all')}</span>}
     </span>}><span className={styles.collapseTip}>{collapseButton}</span></FlowTooltip> : collapseButton}
-    <GroupStateIcon state={icon} type={iconType}/>{group.color && <span className={styles.groupDot} aria-hidden="true"/>}<span data-i18n-ignore={translatable ? undefined : true} id={`my-issues-group-${group.id}`} className={styles.groupName} data-my-issues-group-title>{group.labelPrefix && <><span data-i18n-ignore className={styles.groupPrefix}>{group.labelPrefix}</span><GroupPathChevron/></>}<span className={styles.groupText}>{label}</span></span>{countMode}
+    <GroupStateIcon state={icon} type={iconType}/>{group.color && <span className={styles.groupDot} aria-hidden="true"/>}<span data-i18n-ignore={group.translatableLabel ? undefined : true} id={`my-issues-group-${group.id}`} className={styles.groupName} data-my-issues-group-title>{group.labelPrefix && <><span data-i18n-ignore className={styles.groupPrefix}>{group.labelPrefix}</span><GroupPathChevron/></>}<span className={styles.groupText}>{label}</span></span>{countMode}
     {create && canCreate && <FlowTooltip raised align="end" label={translate('Add issue…')}><button className={styles.createButton} aria-label={createIssueLabel} data-my-issues-group-add onClick={create}><PlusIcon width={14} height={14}/></button></FlowTooltip>}
   </header></IssueGroupContextMenu>)
 }
@@ -440,6 +440,7 @@ function PhoneNoPriorityIcon() {
 type RowProps = {
   menuId?: string
   menuMoves?: RowMenuMoves
+  reloadMoves?: RowMenuMoves
   milestoneOverdue?: boolean
   issue: MyIssuesRowData; active?: boolean; selected?: boolean; displayProperties?: ReadonlySet<MyIssuesProperty>; nestedLines?:readonly boolean[]; propertyOptions?: MyIssuesRowPropertyOptions; mutationError?: string
   onContextAction?: (issue: MyIssuesRowData, action: MyIssuesContextAction) => void; onOpen?: (issue: MyIssuesRowData) => void
@@ -477,8 +478,11 @@ export const MyIssuesRow = memo(function MyIssuesRow(props: RowProps) {
   const handlers = useRowActions(props)
   const estimateSettingsFor = useTeamEstimateSettings()
   const index = useRowDirectory()
-  const { propertyOptions = EMPTY_OPTIONS, menuMoves, menuId = props.issue.id, ...row } = props
-  const menu = useMemo(() => menuMoves && { id: menuId, moves: menuMoves }, [menuMoves, menuId])
+  const { propertyOptions = EMPTY_OPTIONS, menuMoves, reloadMoves, menuId = props.issue.id, ...row } = props
+  const menu = useMemo(() => {
+    const local = menuMoves && { id: row.issue.id, moves: menuMoves }
+    return reloadMoves ? { id: menuId, moves: reloadMoves, local } : menuMoves && { id: menuId, moves: menuMoves }
+  }, [menuMoves, reloadMoves, menuId, row.issue.id])
   const labels = useLabelPreview(row.issue.id, (row.displayProperties ?? DEFAULT_PROPERTIES).has('labels'))(row.issue)
   const project = index?.projectsById.get(row.issue.project?.id ?? '')
   const selection = useDepsSnapshot([index?.viewerRole, index?.preventGuestAgents, index?.users.get(row.issue.assignee?.id ?? ''),
@@ -495,7 +499,7 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, shownLabels, mile
   hasEstimateContext: boolean; estimateSettings?: TeamSettings; creator?: ReturnType<typeof directoryPerson>; selection: object; shownLabels: NonNullable<MyIssuesRowData['labels']>
 }) {
   const menu = useContext(RowMenuContext)
-  const [labelsOpen, setLabelsOpen] = useState(() => menu?.moves.get(menu.id)?.label === 'Labels')
+  const [labelsOpen, setLabelsOpen] = useState(() => (menu?.moves.get(menu.id) ?? menu?.local?.moves.get(menu.local.id))?.label === 'Labels')
   const labelOptions = useContext(RowLabelsContext)
   const nestedDepth=nestedLines.length
   const phone = usePhoneLayout()
@@ -545,7 +549,7 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, shownLabels, mile
               label={shownLabels.length ? `Change labels. ${shownLabels.map(label => label.name).join(', ')} selected` : 'Change labels'}
               searchLabel="Change or add labels..." selectedIds={shownLabels.map(label => label.id)} options={() => labelOptions(propertyOptions, issue.teamId)} onSelect={value => change(shownLabels.some(label => label.id === value) ? 'removeLabel' : 'labels', value)} triggerClassName={styles.labelsTrigger} trigger={!shownLabels.length ? <LabelIcon size={14}/> : <span className={styles.badgeGroup}>{labelChips(shownLabels).map(chip => <span key={chip.key} className={styles.badgeSlot}>{chip.labels.length > 1 ? <MergedLabelBadge chip={chip} className={styles.badge} dotsClassName={styles.mergedDots}/> : <PropertyBadge label={chip.labels[0]} directory={() => propertyOptions.labels}/>}</span>)}</span>}/> : null}
         {displayProperties.has('project') && issue.project ? <RowCommandPicker propertyLabel="Project" kind="project" label={`Change project. Current project is ${issue.project.name}`} searchLabel="Set project..." selectedIds={[issue.project.id]} options={() => propertyOptions.project} onSelect={value => change('project', value)} triggerClassName={`${styles.propertyTrigger} ${styles.projectTrigger}`} trigger={<PropertyBadge color={issue.project.color}>{issue.project.name}</PropertyBadge>}/> : null}
-            {displayProperties.has('cycle') && issue.cycleId ? <RowCommandPicker propertyLabel="Cycle" label={`Change cycle. Current cycle is ${issue.cycleName ?? issue.cycleId}`} searchLabel="Add to cycle..." selectedIds={[issue.cycleId]} options={() => propertyOptions.cycle ?? []} onSelect={value => change('cycle', value)} trigger={<span className={`${styles.dueDate} ${styles.cycleChip}`}><CycleIcon size={13}/><span data-i18n-ignore>{issue.cycleName ?? issue.cycleId}</span></span>}/> : null}
+            {displayProperties.has('cycle') && issue.cycleId ? <RowCommandPicker propertyLabel="Cycle" label={t('Change cycle. Current cycle is {name}').replace('{name}', () => issue.cycleName ?? issue.cycleId!)} searchLabel="Add to cycle..." selectedIds={[issue.cycleId]} options={() => propertyOptions.cycle ?? []} onSelect={value => change('cycle', value)} trigger={<span className={`${styles.dueDate} ${styles.cycleChip}`}><CycleIcon size={13}/><span data-i18n-ignore>{issue.cycleName ?? issue.cycleId}</span></span>}/> : null}
             </>}</RowPickerOptions.Consumer>
             {displayProperties.has('release') && issue.releases?.length ? <IssueReleaseChip className={styles.dueDate} releases={issue.releases}/> : null}
             {displayProperties.has('milestone') && issue.milestoneName ? <span className={styles.dueDate} aria-label={`Milestone ${issue.milestoneName}`}><MilestoneProgressIcon overdue={milestoneOverdue} progress={issue.milestoneProgress ?? 0} size={13} /><span data-i18n-ignore>{issue.milestoneName}</span></span> : null}
@@ -555,6 +559,7 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, shownLabels, mile
             {displayProperties.has('pullRequests') || issue.blockedByCount || issue.blockingCount ? <IssueWidgetAdornments
               showPullRequests={displayProperties.has('pullRequests')}
               pullRequestLifecycle={issue.pullRequestLifecycle}
+              mixedPullRequestStates={issue.mixedPullRequestStates}
               pullRequestCount={issue.pullRequestCount ?? 0}
               blockedByCount={issue.blockedByCount ?? 0}
               blockingCount={issue.blockingCount ?? 0}
@@ -578,7 +583,7 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, shownLabels, mile
         <span aria-hidden="true"/>
       </a>
       </div>
-  return <DeferredMenu trigger={trigger}>{slot => <ContextMenu.Root>
+  return <DeferredMenu contextMenu trigger={trigger}>{slot => <ContextMenu.Root>
     <ContextMenu.Trigger asChild>{slot}</ContextMenu.Trigger>
     <ContextMenu.Portal><RowPickerOptions.Consumer>{propertyOptions => <IssueContextMenu editable={Boolean(onPropertyChange)} issue={issue} options={propertyOptions} onPropertyChange={change} onAction={onContextAction?action=>onContextAction(issue,action):undefined}/>}</RowPickerOptions.Consumer></ContextMenu.Portal>
   </ContextMenu.Root>}</DeferredMenu>
@@ -598,10 +603,11 @@ const RowStatusTime = memo(function RowStatusTime({ issue }: { issue: MyIssuesRo
 export function SubIssueProgress({progress,subIssues,onOpenSubIssue,className}:{progress:NonNullable<MyIssuesRowData['subIssueProgress']>;subIssues:MyIssuesRowData[];onOpenSubIssue?:(issue:MyIssuesRowData)=>void;className?:string}){
   const [open,setOpen]=useState(false),closeTimer=useRef<number|undefined>(undefined)
   const enter=()=>{if(closeTimer.current)window.clearTimeout(closeTimer.current);setOpen(true)},leave=()=>{closeTimer.current=window.setTimeout(()=>setOpen(false),100)}
-  return <Popover.Root open={open} onOpenChange={setOpen}><Popover.Trigger asChild><button type="button" className={`${styles.subIssueProgress}${className?` ${className}`:''}`} aria-label={`${progress.completed} of ${progress.total} sub-issues completed`} onPointerEnter={enter} onPointerLeave={leave} onFocus={enter} onBlur={leave} onClick={event=>{event.preventDefault();event.stopPropagation();setOpen(value=>!value)}}><SubIssueProgressRing completed={progress.completed} total={progress.total}/><span>{progress.completed}/{progress.total}</span></button></Popover.Trigger><Popover.Portal><Popover.Content data-flow-motion="floating" className={styles.subIssuePopover} side="top" align="start" sideOffset={4} collisionPadding={8} onOpenAutoFocus={event=>event.preventDefault()} onCloseAutoFocus={event=>event.preventDefault()} onPointerEnter={enter} onPointerLeave={leave}>{subIssues.map(item=><button type="button" className={styles.subIssuePopoverRow} key={item.id} onClick={event=>{event.preventDefault();event.stopPropagation();setOpen(false);onOpenSubIssue?.(item)}}><StatusIcon state={{id:item.state.id,name:item.state.name,type:item.state.type,color:item.state.color}} size={16}/><span data-i18n-ignore>{item.title}</span></button>)}</Popover.Content></Popover.Portal></Popover.Root>
+  return <Popover.Root open={open} onOpenChange={setOpen}><Popover.Trigger asChild><button type="button" data-sub-issue-progress="" className={`${styles.subIssueProgress}${className?` ${className}`:''}`} aria-label={`${progress.completed} of ${progress.total} sub-issues completed`} onPointerEnter={enter} onPointerLeave={leave} onFocus={enter} onBlur={leave} onClick={event=>{event.preventDefault();event.stopPropagation();setOpen(value=>!value)}}><SubIssueProgressRing completed={progress.completed} total={progress.total}/><span>{progress.completed}/{progress.total}</span></button></Popover.Trigger><Popover.Portal><Popover.Content data-flow-motion="floating" className={styles.subIssuePopover} side="top" align="start" sideOffset={4} collisionPadding={8} onOpenAutoFocus={event=>event.preventDefault()} onCloseAutoFocus={event=>event.preventDefault()} onPointerEnter={enter} onPointerLeave={leave}>{subIssues.map(item=><button type="button" className={styles.subIssuePopoverRow} key={item.id} onClick={event=>{event.preventDefault();event.stopPropagation();setOpen(false);onOpenSubIssue?.(item)}}><StatusIcon state={{id:item.state.id,name:item.state.name,type:item.state.type,color:item.state.color}} size={16}/><span data-i18n-ignore>{item.title}</span></button>)}</Popover.Content></Popover.Portal></Popover.Root>
 }
 
 function RowStatusPicker({ issue, onSelect }: { issue: MyIssuesRowData; onSelect: (id: string) => void }) {
+  const t = useOptionalTranslate()
   const options = useTeamStatusOptions(useContext(RowPickerOptions).status, issue.teamId)
   const workflow = useContext(WorkflowContext)
   const scope = JSON.stringify([workflow?.scope, issue.teamId])
@@ -627,7 +633,7 @@ function RowStatusPicker({ issue, onSelect }: { issue: MyIssuesRowData; onSelect
     pending.current = undefined
   }, [])
   useEffect(() => release, [release, revision])
-  return <RowCommandPicker propertyLabel="Status" onPreviewEnd={release} label={`Change status. Current status is ${issue.state.name}`} searchLabel="Change status..." searchShortcut="S"
+  return <RowCommandPicker propertyLabel="Status" onPreviewEnd={release} label={`Change status. Current status is ${workflowStateName(issue.state, t)}`} searchLabel="Change status..." searchShortcut="S"
     key={scope} options={options} selectedIds={[issue.state.id]} onSelect={choose} hoverContent={<RowStatusHover key={JSON.stringify([issue.id, issue.state.id])} revision={revision} issue={issue} read={read}/>} hoverClassName="property-rich-hover" hoverPlacement="below"
     triggerClassName={`${styles.propertyTrigger} ${styles.statusTrigger}`} trigger={<StatusIcon state={issue.state} size={14}/>}/>
 }
@@ -656,7 +662,14 @@ function RowStatusHover({ issue, revision, read }: { issue: MyIssuesRowData; rev
 
 const ASSIGNEE_INVITE_OPTION: MyIssuesContextOption = { id: ASSIGNEE_INVITE_ID, label: 'Invite and assign…', groupLabel: 'New user', kind: 'assignee' }
 
-export function RowCommandPicker({ chipKey, propertyLabel, label, multi = false, onSelect, options: sourceOptions, searchLabel, searchShortcut, selectedIds, trigger, triggerClassName, kind = 'standard', hoverContent, onPreviewEnd, hoverClassName, hoverPlacement, tooltip, tooltipShortcut, open, onOpenChange }: { chipKey?: string; propertyLabel: string; label: string; multi?: boolean; onSelect: (id: string) => void | Promise<void>; options: MyIssuesContextOption[] | (() => MyIssuesContextOption[]); searchLabel: string; searchShortcut?: string; selectedIds: string[]; trigger: ReactNode; triggerClassName?: string; kind?: PropertyMenuKind; hoverContent?: ReactNode; onPreviewEnd?: () => void; hoverClassName?: string; hoverPlacement?: 'left' | 'below'; /** A plain tooltip over the trigger (with its key), for pickers without a hover card. */ tooltip?: string; tooltipShortcut?: string; open?: boolean; onOpenChange?: (open: boolean) => void }) {
+function rowOptionName(option: MyIssuesContextOption, t: (source: string) => string) {
+  const { id, label, kind, stateType } = option
+  if (kind === 'status' && stateType) return workflowStateName({ id, name: label, type: stateType }, t)
+  return id && kind && ['assignee', 'project', 'cycle', 'labels'].includes(kind) ? label : t(label)
+}
+
+export function RowCommandPicker({ propertyLabel, triggerId, label, multi = false, onSelect, options: sourceOptions, searchLabel, searchShortcut, selectedIds, trigger, triggerClassName, kind = 'standard', hoverContent, onPreviewEnd, hoverClassName, hoverPlacement, tooltip, tooltipShortcut, open, onOpenChange }: { propertyLabel: string; triggerId?: string; label: string; multi?: boolean; onSelect: (id: string) => void | Promise<void>; options: MyIssuesContextOption[] | (() => MyIssuesContextOption[]); searchLabel: string; searchShortcut?: string; selectedIds: string[]; trigger: ReactNode; triggerClassName?: string; kind?: PropertyMenuKind; hoverContent?: ReactNode; onPreviewEnd?: () => void; hoverClassName?: string; hoverPlacement?: 'left' | 'below'; /** A plain tooltip over the trigger (with its key), for pickers without a hover card. */ tooltip?: string; tooltipShortcut?: string; open?: boolean; onOpenChange?: (open: boolean) => void }) {
+  const t = useOptionalTranslate()
   const assignee = propertyLabel === 'Assignee'
   const commandOptions = (present: boolean) => {
     const source = typeof sourceOptions === 'function' ? (present ? sourceOptions() : []) : sourceOptions
@@ -664,11 +677,11 @@ export function RowCommandPicker({ chipKey, propertyLabel, label, multi = false,
     const options = present ? source : selected ? [selected] : []
     // Assignee pickers: number keys on "No assignee" (0) and the rows after it, agents without a pill but with a hover card, and an invite action under "New user".
     const rows = assignee && viewerCanInvite() ? [...options, ASSIGNEE_INVITE_OPTION] : options
-    return rows.map((option, index) => ({ ...option, ...(kind === 'labels' && option.kind === 'labels' && option.color && option.icon == null && !option.avatarUrl && option.id !== ASSIGNEE_INVITE_ID
+    return rows.map((option, index) => ({ ...option, labelContent: option.labelContent ?? rowOptionName(option, t), i18nIgnore: true, ...(kind === 'labels' && option.kind === 'labels' && option.color && option.icon == null && !option.avatarUrl && option.id !== ASSIGNEE_INVITE_ID
       ? { dotClassName: styles.optionColor }
       : { icon: option.icon ?? <MyIssuesOptionIcon option={option}/> }), ...(option.id === ASSIGNEE_INVITE_ID ? { action: true } : option.agent ? agentHoverProps({ id: option.id, name: option.handle ?? option.label, displayName: option.label, avatarUrl: option.avatarUrl }) : {}), shortcut: option.kind === 'priority' ? option.id : option.kind === 'status' ? String(index + 1) : assignee && option.id !== ASSIGNEE_INVITE_ID ? assigneeShortcut(index) : option.shortcut }))
   }
-  return <PropertyMenu chipKey={chipKey} label={propertyLabel} multiple={multi} selectedId={selectedIds[0]} selectedIds={selectedIds} options={commandOptions} kind={kind} searchPlaceholder={searchLabel} searchShortcut={searchShortcut ?? (assignee ? 'A' : undefined)} ariaLabel={label} triggerClassName={triggerClassName ?? styles.propertyTrigger} trigger={trigger} hoverContent={hoverContent} onPreviewEnd={onPreviewEnd} hoverClassName={hoverClassName} hoverPlacement={hoverPlacement} tooltip={tooltip} tooltipShortcut={tooltipShortcut} open={open} onOpenChange={onOpenChange} onChange={id => id === ASSIGNEE_INVITE_ID ? openMemberInvite() : onSelect(id)}/>
+  return <PropertyMenu label={propertyLabel} triggerId={triggerId} multiple={multi} selectedId={selectedIds[0]} selectedIds={selectedIds} options={commandOptions} kind={kind} searchPlaceholder={searchLabel} searchShortcut={searchShortcut ?? (assignee ? 'A' : undefined)} ariaLabel={label} triggerClassName={triggerClassName ?? styles.propertyTrigger} trigger={trigger} hoverContent={hoverContent} onPreviewEnd={onPreviewEnd} hoverClassName={hoverClassName} hoverPlacement={hoverPlacement} tooltip={tooltip} tooltipShortcut={tooltipShortcut} open={open} onOpenChange={onOpenChange} onChange={id => id === ASSIGNEE_INVITE_ID ? openMemberInvite() : onSelect(id)}/>
 }
 
 function IssueCheckbox({ checked, onChange }: { checked: boolean; onChange: (checked: boolean, range: boolean) => void }) {
@@ -718,21 +731,31 @@ function ContextPropertySub({ label, icon, multi = false, onSelect, options: sou
   // Assignee: number keys on "No assignee" (0) and the rows after it, no "Agent" pill, then "New user / Invite and assign…".
   const items = assignee ? options.map((option, index) => ({ ...option, shortcut: assigneeShortcut(index) })) : options
   const choose = (id: string) => id === ASSIGNEE_INVITE_ID ? openMemberInvite() : onSelect(id)
+  return <MenuSubmenu label={label} open={open} onOpenChange={setOpen} triggerProps={{ className: styles.menuItem }} trigger={<>{icon ? <span className={styles.menuIcon} aria-hidden="true">{icon}</span> : <ContextMenuIcon label={label}/>}<span>{label}</span>{shortcut && <kbd>{shortcut}</kbd>}<span className={styles.menuChevron} aria-hidden="true"><SubmenuChevron/></span></>} contentProps={{ 'data-flow-motion': 'floating', className: styles.contextSubmenu, sideOffset: 3, alignOffset: -5,
+    onKeyDown: assignee ? event => { if (!event.metaKey && !event.ctrlKey && !event.altKey && /^\d$/.test(event.key)) { const match = items.find(option => option.shortcut === event.key); if (match) { event.preventDefault(); setOpen(false); void choose(match.id) } } } : undefined }}>
+    <ContextPropertyChoices {...{ open, setOpen, items, people, assignee, multi, selectedIds, choose }}/>
+  </MenuSubmenu>
+}
+
+function ContextPropertyChoices({ open, setOpen, items, people, assignee, multi, selectedIds, choose }: {
+  open: boolean; setOpen: (open: boolean) => void; items: MyIssuesContextOption[]
+  people: boolean; assignee: boolean; multi: boolean; selectedIds: string[]; choose: (id: string) => void | Promise<void>
+}) {
+  const t = useOptionalTranslate()
   const { inputRef: commandInputRef, ...command } = usePropertyCommand({ open: open && people, options: items, personOptions: people, selectedIds, onSelect: option => choose(option.id), onOpenChange: setOpen })
   const selected = new Set(selectedIds)
   const sections = [{ id: 'all', label: undefined as string | undefined, options: people ? command.filteredOptions : items }, ...(assignee && !command.query && viewerCanInvite() ? [{ id: 'invite', label: 'New user', options: [ASSIGNEE_INVITE_OPTION] }] : [])]
   const row = (option: MyIssuesContextOption) => {
     const content = multi
-      ? <ContextMenu.CheckboxItem className={styles.submenuItem} checked={selected.has(option.id)} onSelect={event => event.preventDefault()} onCheckedChange={() => void choose(option.id)}><span className={styles.optionCheckbox}>{selected.has(option.id) && <CheckboxMark/>}</span><MyIssuesOptionIcon option={option}/><span>{option.label}</span></ContextMenu.CheckboxItem>
-      : <ContextMenu.Item className={styles.submenuItem} onSelect={() => void choose(option.id)}><MyIssuesOptionIcon option={option}/><span>{option.label}</span>{selected.has(option.id) && <Check className={styles.optionCheck} size={13}/>}{option.shortcut && <kbd>{option.shortcut}</kbd>}</ContextMenu.Item>
+      ? <ContextMenu.CheckboxItem className={styles.submenuItem} checked={selected.has(option.id)} onSelect={event => event.preventDefault()} onCheckedChange={() => void choose(option.id)}><span className={styles.optionCheckbox}>{selected.has(option.id) && <CheckboxMark/>}</span><MyIssuesOptionIcon option={option}/><span data-i18n-ignore>{rowOptionName(option, t)}</span></ContextMenu.CheckboxItem>
+      : <ContextMenu.Item className={styles.submenuItem} onSelect={() => void choose(option.id)}><MyIssuesOptionIcon option={option}/><span data-i18n-ignore>{rowOptionName(option, t)}</span>{selected.has(option.id) && <Check className={styles.optionCheck} size={13}/>}{option.shortcut && <kbd>{option.shortcut}</kbd>}</ContextMenu.Item>
     if (option.agent) return <AgentHover key={option.id} agent={{ id: option.id, name: option.handle ?? option.label, displayName: option.label, avatarUrl: option.avatarUrl }}>{content}</AgentHover>
     return <PersonHover key={option.id || 'none'} userId={people && option.id !== ASSIGNEE_INVITE_ID ? option.id : undefined}>{content}</PersonHover>
   }
-  return <MenuSubmenu label={label} open={open} onOpenChange={setOpen} triggerProps={{ className: styles.menuItem }} trigger={<>{icon ? <span className={styles.menuIcon} aria-hidden="true">{icon}</span> : <ContextMenuIcon label={label}/>}<span>{label}</span>{shortcut && <kbd>{shortcut}</kbd>}<span className={styles.menuChevron} aria-hidden="true"><SubmenuChevron/></span></>} contentProps={{ 'data-flow-motion': 'floating', className: styles.contextSubmenu, sideOffset: 3, alignOffset: -5,
-    onKeyDown: assignee ? event => { if (!event.metaKey && !event.ctrlKey && !event.altKey && /^\d$/.test(event.key)) { const match = items.find(option => option.shortcut === event.key); if (match) { event.preventDefault(); setOpen(false); void choose(match.id) } } } : undefined }}>
+  return <>
     {people && <div className="property-command-search"><input ref={commandInputRef} aria-label={assignee ? 'Assign to…' : 'Search people'} placeholder={assignee ? 'Assign to…' : 'Search people…'} value={command.query} onChange={event => command.onQueryChange(event.target.value)} onKeyDown={event => { event.stopPropagation(); command.onKeyDown(event) }}/></div>}
     {sections.map(section => <ContextMenu.Group key={section.id}>{section.label && <ContextMenu.Label className={styles.groupLabel}>{section.label}</ContextMenu.Label>}{section.options.map(row)}</ContextMenu.Group>)}
-  </MenuSubmenu>
+  </>
 }
 
 function MyIssuesMenuItem({ action, danger, label, onAction, shortcut, submenu = true }: { action: MyIssuesContextAction; danger?: boolean; label: string; onAction: (action: MyIssuesContextAction) => void; shortcut?: string; submenu?: boolean }) {
@@ -769,7 +792,7 @@ function PropertyBadge(props:{label:NonNullable<MyIssuesRowData['labels']>[numbe
   if ('label' in props) {
     const { label } = props
     const badge = <span className={styles.badge}><i style={{ backgroundColor: labelColors.dot(label.color) }}/><span data-i18n-ignore>{label.name}</span></span>
-    return <DeferredMenu trigger={badge}>{slot =>
+    return <DeferredMenu hintOnly trigger={badge}>{slot =>
       <LabelHoverPreview label={label} directory={props.directory} side="bottom" align="start">{slot}</LabelHoverPreview>
     }</DeferredMenu>
   }

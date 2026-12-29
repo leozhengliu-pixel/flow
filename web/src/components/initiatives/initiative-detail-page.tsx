@@ -1,3 +1,5 @@
+import { useResetOnChange } from '@/hooks/use-reset-on-change'
+import { StatusName } from '@/components/property/status-name'
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { useServerDraft } from '@/hooks/use-server-draft'
 import { OverviewRecovery, useBlurDraft, useBlurText } from '@/hooks/use-blur-text'
@@ -188,7 +190,7 @@ export function InitiativeDetailPage(props: Props) {
   const storedViews = useMemo(() => props.savedViews.filter(view => savedViewMatchesInitiative(view, initiative.id)).map(initiativeViewFromSavedView), [initiative.id, props.savedViews])
   const [editingViewId, setEditingViewId] = useState<string>()
   const editVisit = useRef(0)
-  useLayoutEffect(() => () => { editVisit.current++ }, [editingViewId, initiative.id, tab])
+  useLayoutEffect(() => () => { editVisit.current++ }, [editingViewId, initiative.id, tab, props.viewId])
   const editingView = storedViews.find(view => view.id === editingViewId)
   if (editingViewId && !editingView) setEditingViewId(undefined)
   const [deletingView, setDeletingView] = useState<InitiativeStoredView>()
@@ -199,18 +201,36 @@ export function InitiativeDetailPage(props: Props) {
   const initiativeLabels = useMemo(() => labelsForResource(props.labels, 'initiative', props.labelGroups), [props.labelGroups, props.labels])
   const changeTab = useStableCallback(onTabChange)
   const createLabel = useStableCallback(props.onCreateLabel)
+  const createInitiative = useStableCallback(props.onCreateInitiative)
+  const updateInitiative = useStableCallback(onUpdate)
+  const remind = useStableCallback((remindAt: string) => props.onCreateReminder(initiative.id, remindAt))
+  const createChild = useStableCallback(() => {
+    if (tab !== 'overview') onTabChange('overview')
+    setCreatingSubParentId(initiative.id)
+  })
+  // The copy submenu also reads the current page URL.
+  const actionsMenu = useDepsSnapshot([initiative, props.initiatives, props.users, props.teams, props.labels, props.viewer,
+    pulseSubscribed, location.href, createInitiative, createLabel, updateInitiative, remind, createChild, changeTab, update],
+  () => <InitiativeActionsMenu initiative={initiative} initiatives={props.initiatives} users={props.users} teams={props.teams}
+    labels={props.labels} viewer={props.viewer} pulseSubscribed={pulseSubscribed} onCreateInitiative={createInitiative}
+    onCreateLabel={createLabel} onUpdateInitiative={updateInitiative} onCreateReminder={remind} onCreateSubInitiative={createChild}
+    onDelete={() => setDeleteOpen(true)} onNewUpdate={() => setUpdatesOpen(true)} onShowActivity={() => changeTab('activity')} onUpdate={update}/>)
+  const notificationMenu = useMemo(() => <InitiativeNotificationMenu initiative={initiative} pulseSubscribed={pulseSubscribed}
+    onUpdate={update}/>, [initiative, pulseSubscribed, update])
   const sidebar = useDepsSnapshot([initiative, props.initiatives, props.initiativeUpdates, props.users, props.teams,
     initiativeLabels, props.labelGroups, currentProjects, props.projectUpdates, props.viewer, update, createLabel, changeTab],
   () => <InitiativeSidebar {...props} projects={currentProjects} labels={initiativeLabels} update={update}
     onTabChange={changeTab} onCreateLabel={createLabel}/>)
   const projectLabels = useMemo(() => labelsForResource(props.labels, 'project', props.labelGroups), [props.labelGroups, props.labels])
 
-  // Opening a stored view (or a changed copy of it) loads its roadmap settings.
-  const [appliedView, setAppliedView] = useState<InitiativeStoredView>()
-  if (activeView !== appliedView) {
-    setAppliedView(activeView)
-    if (activeView) { setRoadmapQuery(activeView.query); setRoadmapZoom(activeView.zoom); setRoadmapHealth(activeView.health); setRoadmapProperties(activeView.properties) }
-  }
+  // Follow each saved field independently while another setting is being edited.
+  const viewId = activeView?.id
+  useResetOnChange([viewId, activeView?.query], () => { if (activeView) setRoadmapQuery(activeView.query) }, { runOnMount: true })
+  useResetOnChange([viewId, activeView?.zoom], () => { if (activeView) setRoadmapZoom(activeView.zoom) }, { runOnMount: true })
+  useResetOnChange([viewId, activeView?.health], () => { if (activeView) setRoadmapHealth(activeView.health) }, { runOnMount: true })
+  useResetOnChange([viewId, activeView?.properties.health, activeView?.properties.priority, activeView?.properties.lead], () => {
+    if (activeView) setRoadmapProperties(activeView.properties)
+  }, { runOnMount: true })
 
   const createStoredView = async (draft: InitiativeViewDraft) => {
     const visit = editVisit.current
@@ -222,8 +242,7 @@ export function InitiativeDetailPage(props: Props) {
   }
   const duplicateStoredView = async (view: InitiativeStoredView) => {
     const name = `${view.name} copy`
-    const created = await props.onCreateSavedView(initiativeViewMutation(initiative.id, { ...view, favorite: false, name, slugId: undefined }))
-    props.onOpenView(initiativeViewFromSavedView(created).slugId)
+    await createStoredView({ ...view, favorite: false, name, slugId: undefined })
   }
   const deleteStoredView = async (view: InitiativeStoredView) => {
     await props.onDeleteSavedView(view)
@@ -272,13 +291,13 @@ export function InitiativeDetailPage(props: Props) {
       <button className="li-detail-all" onClick={props.onBack} type="button">Initiatives</button><ChevronRight className="li-detail-separator" size={12}/>
       <button className="li-detail-crumb" data-i18n-ignore onClick={() => onTabChange('overview')} type="button"><ViewGlyph color={initiative.color} icon={initiative.icon || 'Initiative'}/><strong>{initiative.name}</strong></button>
       <button aria-checked={initiative.favorite} aria-label={t(initiative.favorite ? 'Remove from favorites' : 'Add to favorites')} title={initiative.favorite ? t('Remove from favorites') : undefined} className={initiative.favorite ? 'is-active' : ''} onClick={() => update({ favorite: !initiative.favorite })} role="switch" type="button"><Star className="li-detail-desktop-icon" fill={initiative.favorite ? 'currentColor' : 'none'} size={14}/>{initiative.favorite ? <FlowFavoriteFilledIcon className="li-detail-phone-icon"/> : <FlowFavoriteIcon className="li-detail-phone-icon"/>}</button>
-      <InitiativeActionsMenu initiative={initiative} initiatives={props.initiatives} users={props.users} teams={props.teams} labels={props.labels} viewer={props.viewer} onCreateInitiative={props.onCreateInitiative} onCreateLabel={props.onCreateLabel} onUpdateInitiative={props.onUpdate} pulseSubscribed={pulseSubscribed} onCreateReminder={remindAt => props.onCreateReminder(initiative.id, remindAt)} onCreateSubInitiative={() => { if (tab !== 'overview') onTabChange('overview'); setCreatingSubParentId(initiative.id) }} onDelete={() => setDeleteOpen(true)} onNewUpdate={() => setUpdatesOpen(true)} onShowActivity={() => onTabChange('activity')} onUpdate={update}/>
+      {actionsMenu}
       <span/>
       <button aria-label="Copy page URL" className="li-detail-copy" onClick={() => void navigator.clipboard.writeText(window.location.href).then(() => toast.success('Initiative URL copied'))} type="button"><Link2 className="li-detail-desktop-icon" size={14}/><FlowUrlIcon className="li-detail-phone-icon"/></button>
-      <InitiativeNotificationMenu initiative={initiative} pulseSubscribed={pulseSubscribed} onUpdate={update}/>
+      {notificationMenu}
       {tab !== 'activity' && <AddProjectMenu initiative={initiative} projects={props.projects} onCreateNew={() => setProjectCreateOpen(true)} onUpdate={update} hierarchy={tab === 'overview' ? { initiatives: props.initiatives, onCreateSubInitiative: () => setCreatingSubParentId(initiative.id), onUpdateInitiative: props.onUpdate } : undefined}/>} 
     </header>
-    <div className="li-detail-toolbar"><nav>{(['overview', 'activity', 'projects'] as InitiativeRouteTab[]).map(item => <a aria-current={tab === item ? 'page' : undefined} href={location.pathname.replace(/\/(overview|activity|projects|view\/[^/]+)$/, `/${item}`)} key={item} onClick={event => { if (event.metaKey || event.ctrlKey || event.shiftKey) return; event.preventDefault(); onTabChange(item) }}><span>{titleCase(item)}</span></a>)}{storedViews.map(view => <ContextMenu.Root key={view.id}><ContextMenu.Trigger asChild><a aria-current={activeView?.id === view.id ? 'page' : undefined} aria-label={view.name} className="li-saved-view-tab" data-i18n-ignore href={location.pathname.replace(/\/(overview|activity|projects|view\/[^/]+)$/, `/view/${view.slugId}`)} onClick={event => { if (event.metaKey || event.ctrlKey || event.shiftKey) return; event.preventDefault(); props.onOpenView(view.slugId) }}><ViewGlyph color={view.color} icon={view.icon}/><span>{view.name}</span></a></ContextMenu.Trigger><ContextMenu.Portal><ContextMenu.Content data-flow-motion="floating" className="li-menu li-saved-view-menu"><ContextMenu.Item onSelect={() => void navigator.clipboard.writeText(`${location.origin}${location.pathname.replace(/\/(overview|activity|projects|view\/[^/]+)$/, `/view/${view.slugId}`)}`)}><Copy size={14}/>Copy link</ContextMenu.Item><ContextMenu.Item onSelect={() => void updateStoredView({ ...view, favorite: !view.favorite })}><Star fill={view.favorite ? 'currentColor' : 'none'} size={14}/>{view.favorite ? 'Unfavorite' : 'Favorite'}</ContextMenu.Item><ContextMenu.Separator/><ContextMenu.Item onSelect={() => setEditingViewId(view.id)}><Edit3 size={14}/>Edit…</ContextMenu.Item><ContextMenu.Item onSelect={() => void duplicateStoredView(view)}><Copy size={14}/>Duplicate…</ContextMenu.Item><ContextMenu.Item className="danger" onSelect={() => setDeletingView(view)}><Trash2 size={14}/>Delete</ContextMenu.Item></ContextMenu.Content></ContextMenu.Portal></ContextMenu.Root>)}{tab === 'new' ? <a aria-current="page" className="li-new-view-tab" href={location.pathname}><ViewGlyph color="#8a8f98" icon="CustomView"/><span>New view</span><Edit3 size={11}/></a> : <button aria-label="Add new view" onClick={() => onTabChange('new')} type="button"><AddViewIcon className="li-detail-desktop-icon"/><AddViewIcon className="li-detail-phone-icon"/></button>}</nav><div>
+    <div className="li-detail-toolbar"><nav>{(['overview', 'activity', 'projects'] as InitiativeRouteTab[]).map(item => <a aria-current={tab === item ? 'page' : undefined} href={location.pathname.replace(/\/(overview|activity|projects|view\/[^/]+)$/, `/${item}`)} key={item} onClick={event => { if (event.metaKey || event.ctrlKey || event.shiftKey) return; event.preventDefault(); onTabChange(item) }}><span>{titleCase(item)}</span></a>)}{storedViews.map(view => <ContextMenu.Root key={view.id}><ContextMenu.Trigger asChild><a aria-current={activeView?.id === view.id ? 'page' : undefined} aria-label={view.name} className="li-saved-view-tab" data-i18n-ignore href={location.pathname.replace(/\/(overview|activity|projects|view\/[^/]+)$/, `/view/${view.slugId}`)} onClick={event => { if (event.metaKey || event.ctrlKey || event.shiftKey) return; event.preventDefault(); props.onOpenView(view.slugId) }}><ViewGlyph color={view.color} icon={view.icon}/><span>{view.name}</span></a></ContextMenu.Trigger><ContextMenu.Portal><ContextMenu.Content data-flow-motion="floating" className="li-menu li-saved-view-menu"><ContextMenu.Item onSelect={() => void navigator.clipboard.writeText(`${location.origin}${location.pathname.replace(/\/(overview|activity|projects|view\/[^/]+)$/, `/view/${view.slugId}`)}`)}><Copy size={14}/>Copy link</ContextMenu.Item><ContextMenu.Item onSelect={() => void updateStoredView({ ...view, favorite: !view.favorite })}><Star fill={view.favorite ? 'currentColor' : 'none'} size={14}/>{view.favorite ? 'Unfavorite' : 'Favorite'}</ContextMenu.Item><ContextMenu.Separator/><ContextMenu.Item onSelect={() => setEditingViewId(view.id)}><Edit3 size={14}/>Edit…</ContextMenu.Item><ContextMenu.Item onSelect={() => void duplicateStoredView(view)}><Copy size={14}/>Duplicate…</ContextMenu.Item><ContextMenu.Item className="danger" onSelect={() => setDeletingView(view)}><Trash2 size={14}/>Delete</ContextMenu.Item></ContextMenu.Content></ContextMenu.Portal></ContextMenu.Root>)}{tab === 'new' ? <a aria-current="page" className="li-new-view-tab" href={location.pathname}><ViewGlyph color="#8a8f98" icon="CustomView"/><span>New view</span><Edit3 size={11}/></a> : <button data-add-view="" aria-label="Add new view" onClick={() => onTabChange('new')} type="button"><AddViewIcon className="li-detail-desktop-icon"/><AddViewIcon className="li-detail-phone-icon"/></button>}</nav><div>
       {tab === 'activity' && <ActivityDisplayMenu value={activityDisplay} onChange={setActivityDisplay}/>} 
       {(tab === 'projects' || tab === 'view') && <><RoadmapFilterMenu health={roadmapHealth} query={roadmapQuery} onHealth={changeRoadmapHealth} onQuery={changeRoadmapQuery}/><RoadmapDisplayMenu properties={roadmapProperties} onChange={changeRoadmapProperties}/></>}
       {tab === 'overview' && <ResolvedCommentsButton className="li-resolved-comments" count={resolvedThreadCount} label="Show resolved comments" open={resolvedCommentsOpen} onToggle={() => { setResolvedCommentsOpen(open => !open); setDetailsOpen(false) }}/>}
@@ -342,7 +361,7 @@ export function InitiativeDetailPage(props: Props) {
       agentSkills={props.agentSkills}
       leads={peopleChoices}
       members={peopleChoices}
-      statuses={props.projectStatuses.map(status => ({ id: status.name, label: status.name, color: status.color, icon: <ProjectStatusGlyph color={status.color} name={status.name} type={status.type}/> }))}
+      statuses={props.projectStatuses.map(status => ({ id: status.name, label: status.name, statusType: status.type, color: status.color, icon: <ProjectStatusGlyph color={status.color} name={status.name} type={status.type}/> }))}
       templates={projectTemplateChoices(props.projectTemplates, { projectStatuses: props.projectStatuses, projectLabels, projects: props.projects })}
       onClose={() => setProjectCreateOpen(false)}
       onCreate={async draft => { await props.onCreateProject({ ...projectDraftMutation(draft, props.projects, props.projectStatuses), initiatives: newProjectInitiatives(draft, initiative, props.initiatives) }); setProjectCreateOpen(false) }}
@@ -363,7 +382,7 @@ const OverviewProjectRow = memo(function OverviewProjectRow({ project, inherited
     {projectColumns.map(property => property === 'health' ? <ProjectRowHealth key={property} project={project} known={hasUpdates}/>
       : property === 'priority' ? <span key={property}><PriorityIcon priority={project.priority} size={13}/>{project.priorityLabel}</span>
       : property === 'lead' ? <span key={property}>{project.lead ? <Avatar avatarUrl={project.lead.avatarUrl} id={project.lead.id} name={project.lead.displayName || project.lead.name}/> : ''}</span>
-      : property === 'target' ? <span key={property}>{project.targetDate ? formatTarget(project.targetDate) : ''}</span> : <span key={property}><ProjectStatusGlyph color={project.status.color} name={project.status.name} type={project.status.type}/><span>{project.status.name}</span></span>)}
+      : property === 'target' ? <span key={property}>{project.targetDate ? formatTarget(project.targetDate) : ''}</span> : <span key={property}><ProjectStatusGlyph color={project.status.color} name={project.status.name} type={project.status.type}/><StatusName projectStatus={project.status}/></span>)}
   </button>
 }, sameProjectRow)
 
@@ -408,7 +427,7 @@ function InitiativeOverview(props: Props & { update: (input: InitiativeMutationI
         onCreateReminder={props.onCreateReminder} onDelete={props.onDelete} onUpdate={props.onUpdate}/>
       <section aria-labelledby="initiative-projects" className="li-overview-list li-initiative-projects">
         <header><h2 id="initiative-projects">{t('Projects')}</h2>{linked.length > 0 && <><OverviewProjectDisplayMenu properties={projectProperties} onChange={setProjectProperties}/><AddProjectMenu initiative={initiative} projects={projects} onCreateNew={props.onCreateNewProject} onUpdate={update} trigger={<button aria-label={t('Add a project')} className="li-overview-add" type="button"><Plus size={14}/></button>}/></>}</header>
-        {linked.length ? <div className="li-initiative-projects__list"><div className="li-project-columns" style={projectGrid}><button onClick={() => setProjectSort('name')} type="button">{t('Name')}</button>{projectColumns.map(property => property === 'lead' ? <span key={property}>{t('Lead')}</span> : <button key={property} onClick={() => setProjectSort(property as typeof projectSort)} type="button">{t(property === 'target' ? 'Target date' : titleCase(property))}</button>)}</div>{projectStatusGroups(linked).map(group => <div className="li-project-group" key={group.key}><button aria-expanded={!collapsedProjectGroups.has(group.key)} aria-label={t(collapsedProjectGroups.has(group.key) ? 'Expand group' : 'Collapse group')} type="button" onClick={() => setCollapsedProjectGroups(current => { const next = new Set(current); if (next.has(group.key)) next.delete(group.key); else next.add(group.key); return next })}><ChevronDown size={12} style={collapsedProjectGroups.has(group.key) ? { transform: 'rotate(-90deg)' } : undefined}/><ProjectStatusGlyph name={group.name} type={group.type}/><span>{group.name}</span><span className="li-project-group__count">{group.projects.length}</span></button>{!collapsedProjectGroups.has(group.key) && group.projects.map(project => <OverviewProjectRow key={project.id} project={project} inherited={!initiative.projectIds.includes(project.id)} hasUpdates={props.data.issueCollectionPaged && !projectUpdates[project.id] ? undefined : Boolean(projectUpdates[project.id]?.length)} projectColumns={projectColumns} projectGrid={projectGrid} onOpenProject={openProject}/>)}</div>)}</div> : <div className="li-projects-empty"><div className="li-projects-empty__art"><ProjectsPageEmptyIcon/></div><span className="li-projects-empty__text">{t('No projects in this initiative')}</span><AddProjectMenu align="start" initiative={initiative} projects={projects} onCreateNew={props.onCreateNewProject} onUpdate={update} trigger={<button className="li-projects-empty__add" type="button"><Plus size={14}/>{t('Add project to initiative')}</button>}/></div>}
+        {linked.length ? <div className="li-initiative-projects__list"><div className="li-project-columns" style={projectGrid}><button onClick={() => setProjectSort('name')} type="button">{t('Name')}</button>{projectColumns.map(property => property === 'lead' ? <span key={property}>{t('Lead')}</span> : <button key={property} onClick={() => setProjectSort(property as typeof projectSort)} type="button">{t(property === 'target' ? 'Target date' : titleCase(property))}</button>)}</div>{projectStatusGroups(linked).map(group => <div className="li-project-group" key={group.key}><button aria-expanded={!collapsedProjectGroups.has(group.key)} aria-label={t(collapsedProjectGroups.has(group.key) ? 'Expand group' : 'Collapse group')} type="button" onClick={() => setCollapsedProjectGroups(current => { const next = new Set(current); if (next.has(group.key)) next.delete(group.key); else next.add(group.key); return next })}><ChevronDown size={12} style={collapsedProjectGroups.has(group.key) ? { transform: 'rotate(-90deg)' } : undefined}/><ProjectStatusGlyph name={group.name} type={group.type}/><StatusName projectStatus={group}/><span className="li-project-group__count">{group.projects.length}</span></button>{!collapsedProjectGroups.has(group.key) && group.projects.map(project => <OverviewProjectRow key={project.id} project={project} inherited={!initiative.projectIds.includes(project.id)} hasUpdates={props.data.issueCollectionPaged && !projectUpdates[project.id] ? undefined : Boolean(projectUpdates[project.id]?.length)} projectColumns={projectColumns} projectGrid={projectGrid} onOpenProject={openProject}/>)}</div>)}</div> : <div className="li-projects-empty"><div className="li-projects-empty__art"><ProjectsPageEmptyIcon/></div><span className="li-projects-empty__text">{t('No projects in this initiative')}</span><AddProjectMenu align="start" initiative={initiative} projects={projects} onCreateNew={props.onCreateNewProject} onUpdate={update} trigger={<button className="li-projects-empty__add" type="button"><Plus size={14}/>{t('Add project to initiative')}</button>}/></div>}
       </section>
     </div>
     <EntityInlineComments state={inlineComments} entity={commentEntity} data={props.data} railOpen={props.sidePanelOpen || props.resolvedCommentsOpen} onReload={reloadComments}/>
@@ -510,7 +529,7 @@ const RoadmapProjectCell = memo(function RoadmapProjectCell({ project, hasUpdate
   </div>
 }, sameProjectRow)
 
-function InitiativeRoadmap({ data, initiatives, initiative, projects, projectUpdates, projectStatuses, users, viewer, onOpenProject, onUpdateProject, onCreateProjectUpdate, onUpdateProjectUpdate, onDeleteProjectUpdate, onCommentProjectUpdate, onReactProjectUpdate, healthFilter, properties, query, zoom, onZoom }: Props & { healthFilter?: Project['health']; properties: { health: boolean; priority: boolean; lead: boolean }; query: string; zoom: TimelineZoom; onZoom: (zoom: TimelineZoom) => void }) {
+function InitiativeRoadmap({ data, initiatives, initiative, projects, projectUpdates, projectStatuses, users, viewer, onOpenProject, onUpdateProject, onCreateProjectUpdate, onUpdateProjectUpdate, onDeleteProjectUpdate, onCommentProjectUpdate, onReactProjectUpdate, healthFilter, properties, query, zoom, onZoom, todayButtonRef }: Props & { todayButtonRef?: React.Ref<HTMLButtonElement>; healthFilter?: Project['health']; properties: { health: boolean; priority: boolean; lead: boolean }; query: string; zoom: TimelineZoom; onZoom: (zoom: TimelineZoom) => void }) {
   const { locale, t } = useI18n()
   const root = useRef<HTMLDivElement>(null)
   const { viewport } = useTimelineViewport(root)
@@ -617,7 +636,7 @@ function InitiativeRoadmap({ data, initiatives, initiative, projects, projectUpd
             return x + monthWidth >= left && x <= right && <span key={index} style={{ gridColumn: index + 1 }}>{label}{year !== undefined && <small>{year}</small>}</span>
           })}</div>
           <div className="li-roadmap-ticks">{visibleTicks.map(tick => <span key={tick.key} style={{ left: tick.left }}>{tick.label}</span>)}</div>
-          <button aria-label="Center the timeline on today’s date" onClick={centerToday} type="button">Today</button><ZoomMenu onZoom={onZoom} zoom={zoom}/>
+          <button ref={todayButtonRef} aria-label="Center the timeline on today’s date" onClick={centerToday} type="button">Today</button><ZoomMenu onZoom={onZoom} zoom={zoom}/>
         </div>
         <div className="li-roadmap-grid">{visibleTicks.map(tick => <i key={tick.key} style={{ left: tick.left }}/>)}</div>
         {linked.length ? <div className="li-roadmap-projects" style={{ height: 12 + linked.length * ROADMAP_ROW_HEIGHT }}>
@@ -683,6 +702,7 @@ function InitiativeNewView(props: Props & { onCancel: () => void; onSave: (view:
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [visual, setVisual] = useState({ icon: 'CustomView', color: '#8a8f98' })
+  const todayButtonRef = useRef<HTMLButtonElement>(null)
   const [zoom, setZoom] = useState<TimelineZoom>('Year')
   const [query, setQuery] = useState('')
   const [health, setHealth] = useState<Project['health']>()
@@ -700,7 +720,7 @@ function InitiativeNewView(props: Props & { onCancel: () => void; onSave: (view:
     } finally { setSaving(false) }
   }
   const locked = saving ? () => {} : undefined
-  return <div className="li-new-view"><div className="li-new-view__editor"><ViewIconPicker disabled={saving} color={visual.color} icon={visual.icon} onChange={setVisual}/><input autoFocus readOnly={saving} aria-label="All projects" className="li-new-view__name" placeholder="All projects" value={name} onChange={event => setName(event.target.value)} onKeyDown={event => { if (event.nativeEvent.isComposing) return; if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') void save(); if (event.key === 'Escape') props.onCancel() }}/><button disabled={saving} onClick={props.onCancel} type="button">Cancel</button><button disabled={saving} onClick={() => void save()} type="button">Save</button><input readOnly={saving} aria-label="Description (optional)" className="li-new-view__description" placeholder="Description (optional)" value={description} onChange={event => setDescription(event.target.value)}/><div className="li-new-view__controls" inert={saving}><RoadmapFilterMenu health={health} query={query} onHealth={locked ?? setHealth} onQuery={locked ?? setQuery}/><span/><button onClick={() => document.querySelector<HTMLElement>('.li-new-view .li-roadmap [aria-label="Center the timeline on today’s date"]')?.click()} type="button">Today</button><ZoomMenu onZoom={locked ?? setZoom} zoom={zoom}/><RoadmapDisplayMenu properties={properties} onChange={locked ?? setProperties}/></div></div><InitiativeRoadmap {...props} healthFilter={health} properties={properties} query={query} zoom={zoom} onZoom={locked ?? setZoom}/></div>
+  return <div className="li-new-view"><div className="li-new-view__editor"><ViewIconPicker disabled={saving} color={visual.color} icon={visual.icon} onChange={setVisual}/><input autoFocus readOnly={saving} aria-label="All projects" className="li-new-view__name" placeholder="All projects" value={name} onChange={event => setName(event.target.value)} onKeyDown={event => { if (event.nativeEvent.isComposing) return; if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') void save(); if (event.key === 'Escape') props.onCancel() }}/><button disabled={saving} onClick={props.onCancel} type="button">Cancel</button><button disabled={saving} onClick={() => void save()} type="button">Save</button><input readOnly={saving} aria-label="Description (optional)" className="li-new-view__description" placeholder="Description (optional)" value={description} onChange={event => setDescription(event.target.value)}/><div className="li-new-view__controls" inert={saving}><RoadmapFilterMenu health={health} query={query} onHealth={locked ?? setHealth} onQuery={locked ?? setQuery}/><span/><button onClick={() => todayButtonRef.current?.click()} type="button">Today</button><ZoomMenu onZoom={locked ?? setZoom} zoom={zoom}/><RoadmapDisplayMenu properties={properties} onChange={locked ?? setProperties}/></div></div><InitiativeRoadmap {...props} todayButtonRef={todayButtonRef} healthFilter={health} properties={properties} query={query} zoom={zoom} onZoom={locked ?? setZoom}/></div>
 }
 
 /** The sidebar's creation row: its creator, or "Flow … on behalf of <creator>" when the agent created it. */
@@ -740,8 +760,13 @@ function ProgressBreakdown({ linked, projectUpdates, tab, updateMissing }: { lin
     return <><div className="li-progress-summary"><strong>{updateMissing}</strong><span>{updateMissing === 1 ? 'project needs an update' : 'projects need updates'}</span></div><ProgressRows rows={counts}/></>
   }
   if (tab === 'status') {
-    const counts = [...new Set(linked.map(project => project.status.name))].map(label => ({ key: label, label, count: linked.filter(project => project.status.name === label).length }))
-    return <ProgressRows entity rows={counts}/>
+    const counts = new Map<string, { key: string; label: string; status: Project['status']; count: number }>()
+    for (const { status } of linked) {
+      const row = counts.get(status.name)
+      if (row) row.count++
+      else counts.set(status.name, { key: status.name, label: status.name, status, count: 1 })
+    }
+    return <ProgressRows rows={[...counts.values()]}/>
   }
   const counts = new Map<string, { key: string; label: string; count: number }>()
   for (const { lead } of linked) {
@@ -753,9 +778,9 @@ function ProgressBreakdown({ linked, projectUpdates, tab, updateMissing }: { lin
   return <ProgressRows entity rows={[...counts.values()]}/>
 }
 
-function ProgressRows({ rows, entity = false }: { rows: { key: string; label: string; count: number }[]; entity?: boolean }) {
+function ProgressRows({ rows, entity = false }: { rows: { key: string; label: string; status?: Project['status']; count: number }[]; entity?: boolean }) {
   const maximum = Math.max(...rows.map(item => item.count))
-  return <div className="li-progress-rows">{rows.map(row => <div key={row.key}><span data-i18n-ignore={entity ? '' : undefined}>{row.label}</span><i style={{ width: `${Math.max(8, row.count / maximum * 100)}%` }}/><small>{row.count}</small></div>)}</div>
+  return <div className="li-progress-rows">{rows.map(row => <div key={row.key}>{row.status ? <StatusName projectStatus={row.status}/> : <span data-i18n-ignore={entity ? '' : undefined}>{row.label}</span>}<i style={{ width: `${Math.max(8, row.count / maximum * 100)}%` }}/><small>{row.count}</small></div>)}</div>
 }
 
 function InitiativeHealthMenu({ health, onHealth }: { health: Project['health']; onHealth: (health: Project['health']) => void }) { return <DropdownMenu.Root><DropdownMenu.Trigger asChild><button className={`li-health is-${health}`} type="button"><i/>{healthLabel(health)}</button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content data-flow-motion="floating" className="li-menu">{(['onTrack', 'atRisk', 'offTrack'] as Project['health'][]).map(item => <DropdownMenu.Item key={item} onSelect={() => onHealth(item)}><span className={`li-update-health is-${item}`}/>{healthLabel(item)}{item === health && <Check className="li-menu-end" size={13}/>}</DropdownMenu.Item>)}</DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root> }

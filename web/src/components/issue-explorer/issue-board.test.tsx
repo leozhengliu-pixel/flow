@@ -1,3 +1,4 @@
+import { groupDescriptors } from './issue-grouping'
 import { Profiler } from 'react'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -293,4 +294,101 @@ describe('issue board cards', () => {
     await waitFor(() => expect(actions.onPropertyChange).toHaveBeenCalledWith(row, 'cycle', ''))
     expect(actions.onOpenIssue).not.toHaveBeenCalled()
   })
+})
+
+it('names card priority, cycle and linked pull requests in Chinese', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  render(<I18nProvider><IssueBoard groups={[{ id: 'started', label: row.state.name, state: row.state, issues: [{ ...row, pullRequestCount: 1 }] }]}
+    properties={new Set(['priority', 'cycle', 'pullRequests'])} propertyOptions={options} selectedIds={new Set()}
+    onOpenIssue={vi.fn()} onSelectIssue={vi.fn()} onMove={vi.fn()} onPropertyChange={vi.fn()}/></I18nProvider>)
+  expect.soft(screen.queryByText('进行中')).toBeInTheDocument()
+  expect.soft(screen.queryByRole('combobox', { name: '高优先级' })).toBeInTheDocument()
+  expect.soft(screen.queryByLabelText('更改周期。当前周期为 Iteration 1')).toBeInTheDocument()
+  expect(screen.queryByTitle('关联的拉取请求')).toHaveAttribute('aria-label', '关联的拉取请求')
+})
+
+it('keeps the same progress icon when a review column is hidden', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const state = { ...row.state, name: 'Review' }
+  const board = (hiddenGroupIds: string[]) => <I18nProvider><IssueBoard hiddenGroupIds={hiddenGroupIds}
+    groups={[{ id: state.id, label: state.name, state, stateType: state.type, issues: [row] }]}
+    properties={new Set()} selectedIds={new Set()} onOpenIssue={vi.fn()} onSelectIssue={vi.fn()} onMove={vi.fn()}/></I18nProvider>
+  const { container, rerender } = render(board([]))
+  const progress = container.querySelector('[data-board-column] .status-glyph circle:last-of-type')!.getAttribute('stroke-dashoffset')
+  expect(Number(progress)).toBeCloseTo(Math.PI * .97)
+  rerender(board([state.id]))
+  expect(container.querySelector('[data-board-hidden-status] .status-glyph circle:last-of-type')).toHaveAttribute('stroke-dashoffset', progress)
+})
+
+it('preserves custom workflow names across columns and swimlanes in Chinese', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const state = { ...row.state, name: 'Review' }
+  const custom = { id: state.id, label: state.name, state, stateType: state.type, issues: [row] }
+  const props = { selectedIds: new Set<string>(), onOpenIssue: vi.fn(), onSelectIssue: vi.fn(), onMove: vi.fn() }
+  const { container, rerender } = render(<I18nProvider><IssueBoard {...props} properties={new Set()} groups={[custom,
+    { ...custom, id: 'other', state: { ...state, name: 'Done' }, label: 'Done' },
+    { ...custom, id: 'default', state: { ...state, name: 'In Progress' }, label: 'In Progress' },
+  ]}/></I18nProvider>)
+  expect.soft(screen.getAllByRole('listitem').map(item => item.querySelector('[data-board-column-title]')?.textContent)).toEqual(['Review', 'Done', '进行中'])
+  expect.soft(screen.getAllByRole('listitem')[0]).toHaveAccessibleName('Review')
+  rerender(<I18nProvider><IssueBoard {...props} properties={new Set()} groups={[custom]} hiddenGroupIds={[state.id]}/></I18nProvider>)
+  expect.soft(container.querySelector('[data-board-hidden-status]')).toHaveTextContent('Review')
+  rerender(<I18nProvider><IssueBoard {...props} properties={new Set()} groups={[{ ...custom, id: 'col::row', parentGroupId: 'col', parentLabel: 'Review', parentGroup: custom }]}/></I18nProvider>)
+  expect.soft(screen.getByRole('listitem')).toHaveAccessibleName('Review')
+  expect.soft(screen.getByRole('region')).toHaveAccessibleName('Review')
+  expect(screen.getByRole('group', { name: 'Review' })).toHaveAttribute('data-board-cell')
+})
+
+it.for(['open', 'merged'] as const)('uses linked wording for open and mixed pull requests starting with %s', (status, { onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const issue = makeIssue()
+  const reviews = [status, 'open'].map((value, id) => ({ id: String(id), status: value, issueIds: [issue.id] }))
+  const item = issueToExplorerRow(issue, 'workspace', [issue], makeBootstrap({ reviews: reviews as never }))
+  render(<I18nProvider><IssueBoard groups={[{ id: 'all', label: 'All issues', issues: [item] }]}
+    properties={new Set(['pullRequests'])} selectedIds={new Set()} onOpenIssue={vi.fn()} onSelectIssue={vi.fn()} onMove={vi.fn()}/></I18nProvider>)
+  expect(screen.queryByTitle('2 个关联的拉取请求')).toHaveAttribute('aria-label', '2 个关联的拉取请求')
+})
+
+it('names local priority columns in Chinese when visible and hidden', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const [group] = groupDescriptors({ ...row, priority: 1 }, 'priority')
+  const board = (hiddenGroupIds: string[]) => <I18nProvider><IssueBoard groups={[{ ...group, issues: [row] }]} hiddenGroupIds={hiddenGroupIds}
+    properties={new Set()} selectedIds={new Set()} onOpenIssue={vi.fn()} onSelectIssue={vi.fn()} onMove={vi.fn()}/></I18nProvider>
+  const { container, rerender } = render(board([]))
+  expect.soft(screen.getByRole('listitem')).toHaveAccessibleName('紧急')
+  rerender(board([group.id]))
+  expect(container.querySelector('[data-board-hidden-status]')).toHaveTextContent('紧急')
+})
+
+it('names two open pull requests in English', () => {
+  const issue = makeIssue()
+  const reviews = ['a', 'b'].map(id => ({ id, status: 'open', issueIds: [issue.id] }))
+  const item = issueToExplorerRow(issue, 'workspace', [issue], makeBootstrap({ reviews: reviews as never }))
+  render(<I18nProvider><IssueBoard groups={[{ id: 'all', label: 'All issues', issues: [item] }]}
+    properties={new Set(['pullRequests'])} selectedIds={new Set()} onOpenIssue={vi.fn()} onSelectIssue={vi.fn()} onMove={vi.fn()}/></I18nProvider>)
+  expect(screen.queryByTitle('2 pull requests')).toHaveAccessibleName('2 pull requests')
+})
+
+it('uses singular labels for one issue and one point on the board', () => {
+  render(<I18nProvider><IssueBoardGroupHeader group={{ id: 'all', label: 'All issues', issues: [row] }} estimateSum={1}/></I18nProvider>)
+  expect(document.querySelector('[data-board-column-count]')).toHaveAccessibleName('1 issue, 1 estimate point')
+})
+
+it('uses the workflow name in the board status picker and its accessible name', async ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const issue = { ...row, state: { ...row.state, name: 'Review' } }
+  const status = [{ ...options.status[0], label: 'Review' }, options.status[1]]
+  render(<I18nProvider><IssueBoard groups={[{ id: 'all', label: 'All issues', issues: [issue] }]} properties={new Set(['status'])}
+    propertyOptions={{ ...options, status }} selectedIds={new Set()} onOpenIssue={vi.fn()} onSelectIssue={vi.fn()} onMove={vi.fn()}/></I18nProvider>)
+  const control = screen.getByRole('combobox')
+  expect.soft(control).toHaveAccessibleName('更改状态。当前状态为Review')
+  await userEvent.click(control)
+  expect.soft(screen.queryByRole('option', { name: /Review/ })).toBeVisible()
+  expect(screen.queryByRole('option', { name: /待规划/ })).toBeVisible()
 })

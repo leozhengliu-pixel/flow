@@ -334,12 +334,12 @@ func (s *server) writeBoundedUsersConnection(w http.ResponseWriter, r *http.Requ
 		}
 		if len(page.Keys) > 0 {
 			first, last := page.Keys[0], page.Keys[len(page.Keys)-1]
-			start := (pageKey{ID: first.ID, At: first.JoinedAt}).cursor(args.OrderBy)
-			end := (pageKey{ID: last.ID, At: last.JoinedAt}).cursor(args.OrderBy)
+			start := (pageKey{ID: first.ID, At: first.JoinedAt, Occurrence: 1}).cursor(args.OrderBy)
+			end := (pageKey{ID: last.ID, At: last.JoinedAt, Occurrence: 1}).cursor(args.OrderBy)
 			info.StartCursor, info.EndCursor = &start, &end
 		}
 	} else {
-		page := directoryPage[struct{}]{args: args}
+		page := directoryPage[struct{}]{args: args, occurrences: newPageOccurrences(args)}
 		err = read.VisitUsers(func(candidate store.DirectoryUserHeader) {
 			header = candidate
 			if (disabled || header.User.Active) && matchesFilter(header.User, filter, fields) {

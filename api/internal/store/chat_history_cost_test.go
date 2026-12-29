@@ -18,8 +18,8 @@ type chatCostPage struct {
 }
 
 func TestChatHistoryCost(t *testing.T) {
-	t.Run("small", func(t *testing.T) { measureChatHistory(t, 200, 200, []int{1}) })
-	t.Run("large", func(t *testing.T) { measureChatHistory(t, 9000, 9000, []int{1, 10, 45}) })
+	t.Run("small", func(t *testing.T) { measureChatHistory(t, 200, 200, []int{1, 2}) })
+	t.Run("large", func(t *testing.T) { measureChatHistory(t, 9000, 9000, []int{1, 10, 45, 90}) })
 	t.Run("many-owners", func(t *testing.T) { measureChatHistory(t, 9000, 12, []int{1}) })
 }
 

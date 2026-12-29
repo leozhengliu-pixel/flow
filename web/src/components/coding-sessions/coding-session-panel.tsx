@@ -159,7 +159,7 @@ export function CodingAgentPanel({ session, data, onChange, onDismiss, onOpenCha
           {session.archivedAt && <span className="coding-agent-archived">{t('Archived')}</span>}
           <CodingSessionMenu session={session} data={data} busy={busy} onChange={onChange} items={can.stop || can.restartWithDefaultModel ? <>
           {can.stop && <DropdownMenuItem disabled={busy || session.stopRequested} onSelect={() => void run(() => stopCodingSession(session.id))}>{t('Send stop request')}</DropdownMenuItem>}
-          {can.restartWithDefaultModel && <DropdownMenuItem disabled={busy} onSelect={() => void run(() => restartCodingSession(session.id, { useDefaultModel: true }), 'Restarted with the default model')}><RotateCcw size={14} aria-hidden="true"/>{t('Start over with {model}').replace('{model}', 'Auto')}</DropdownMenuItem>}
+          {can.restartWithDefaultModel && <DropdownMenuItem disabled={busy} onSelect={() => void run(() => restartCodingSession(session.id, { useDefaultModel: true }), 'Restarted with the default model')}><RotateCcw size={14} aria-hidden="true"/>{t('Start over with {model}').replace('{model}', () => t('Auto'))}</DropdownMenuItem>}
           </> : undefined} onStartOver={can.startOver ? model => void run(() => restartCodingSession(session.id, { model }), 'Started over') : undefined} onArchive={can.dismiss ? onDismiss : undefined}/>
         </div>
         {onClose && <ScopedFlowTooltip label={t('Close')} shortcut="Esc" align="end"><button type="button" className="coding-session-icon-button coding-agent-close" aria-label={t('Close chat')} onClick={onClose}><FlowGlyph name="closeChat" size={14}/></button></ScopedFlowTooltip>}
@@ -210,7 +210,7 @@ export function CodingSessionMenu({ session, data, busy, items, onArchive, onSta
       <DropdownMenuItem disabled className="coding-session-menu-detail coding-session-menu-model">
         <AgentCodingGlyph size={16}/>
         <span className="coding-session-menu-model-text">
-          <span data-i18n-ignore>{routedLabel || model.model}</span>
+          <span data-i18n-ignore>{routedLabel || (model.model === 'Auto' ? t('Auto') : model.model)}</span>
           <span className="coding-session-menu-model-reason" data-i18n-ignore>{session.modelReason || model.harness}</span>
         </span>
       </DropdownMenuItem>

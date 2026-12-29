@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ComponentProps } from 'react'
 import { I18nProvider } from '@/i18n/i18n'
 import { WorkspaceStoreProvider } from '@/store/application-store-context'
-import { makeBootstrap, project } from '@/test/fixtures'
+import { makeBootstrap, project, teammate, viewer } from '@/test/fixtures'
 import { SyncClient } from '@/lib/sync-client'
 import { beginProjectEdit, beginProjectRead, confirmProjectReads } from '@/lib/project-journal'
 import { clearSessionCaches } from '@/lib/session-cache-registry'
@@ -29,9 +29,10 @@ vi.mock('./project-updates-preview', () => ({ ProjectUpdatesPreview: () => null 
 
 import { ProjectsPage } from './projects-page'
 
-function scope() {
-  const core = makeBootstrap({ projects: [], favorites: [], subscriptions: [], savedViews: [] })
+function scope(directory?: Pick<BootstrapData, 'users' | 'members'>) {
+  const core = makeBootstrap({ projects: [], favorites: [], subscriptions: [], savedViews: [], ...directory })
   const manifest: SyncManifest = { schema: 2, workspaceId: core.workspace.id, viewerId: core.viewer.id, authzEpoch: 'epoch-1', head: '0', capabilities: ['sync-v2', 'query-windows-v1'], core, collections: { project: { revision: '1', complete: false } } }
+  if (directory) manifest.collections.user = { revision: '1', complete: true }
   const client = new SyncClient(manifest, core.workspace.urlKey)
   client.surface = 'projects-page'
   api.fetchSyncManifest.mockResolvedValue(manifest)
@@ -141,6 +142,21 @@ describe('ProjectsPage integration', () => {
     await waitFor(() => expect(captured.data!.loading).toBe(false))
     expect(captured.data!.groups[0].subgroups).toBeUndefined()
     expect(ids()).toEqual(['march', 'june'])
+  })
+
+  it('uses first-visit workspace activity for Lead and Members without membership rows', async () => {
+    const network = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected directory request'))
+    const { data } = scope({ users: [viewer, { ...teammate, active: false }], members: [] })
+    render(page(data))
+    await waitFor(() => expect(ids()[0]).toBe('p-0'))
+    const options = captured.data!.propertyOptions!
+    expect(options.lead!.map(choice => choice.value)).toEqual(['', viewer.id])
+    expect(options.members!.map(choice => choice.value)).toEqual([viewer.id])
+    expect(api.listProjectRecords).toHaveBeenCalledTimes(1)
+    // The project window checks its manifest before and after reading the page.
+    expect(api.fetchSyncManifest).toHaveBeenCalledTimes(2)
+    expect(api.fetchSyncBatch).not.toHaveBeenCalled()
+    expect(network).not.toHaveBeenCalled()
   })
 
   it('appends exactly the next directory page when capability negotiation falls back', async () => {

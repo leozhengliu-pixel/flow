@@ -75,7 +75,7 @@ func (s *server) localStoreIssueChanges(w http.ResponseWriter, r *http.Request, 
 		writeSyncError(w, store.ErrMetadataRecordQuery)
 		return
 	}
-	limit, err := syncPageNumber(q.Get("limit"), 100, 1, 100)
+	limit, err := syncPageNumber(q.Get("limit"), maxPageSize, 1, maxPageSize)
 	if err != nil {
 		writeSyncError(w, err)
 		return

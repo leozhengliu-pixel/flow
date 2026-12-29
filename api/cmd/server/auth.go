@@ -116,7 +116,7 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 			ctx = store.ContextWithServerViewer(ctx, viewer)
 			ctx = store.ContextWithRealtimeClient(ctx, r.Header.Get("X-Client-ID"))
 			r = r.WithContext(ctx)
-			if !s.authorizeWorkspaceRequest(w, r, viewer) {
+			if list := s.countAPIList(r); !s.authorizeWorkspaceRequest(w, r, viewer) || !s.allowList(w, r, workspaceKey(r), list) {
 				return
 			}
 			s.stampLocalStoreResponse(w, r, workspaceKey(r))
@@ -129,7 +129,9 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 			if r.URL.Path == "/api/auth/session" {
 				s.stampLocalStoreResponse(w, r, "")
 			}
-			next.ServeHTTP(w, r.WithContext(s.withAuditRequest(r, domain.User{}, nil)))
+			if s.allowList(w, r, "", s.countAPIList(r)) {
+				next.ServeHTTP(w, r.WithContext(s.withAuditRequest(r, domain.User{}, nil)))
+			}
 			return
 		}
 		// Never silently fall back to a browser cookie when an Authorization
@@ -205,7 +207,7 @@ func (s *server) authenticate(next http.Handler) http.Handler {
 		ctx = store.ContextWithActor(ctx, user)
 		ctx = store.ContextWithRealtimeClient(ctx, r.Header.Get("X-Client-ID"))
 		r = r.WithContext(ctx)
-		if !s.authorizeWorkspaceRequest(w, r, user) {
+		if list := s.countAPIList(r); !s.authorizeWorkspaceRequest(w, r, user) || !s.allowList(w, r, workspaceKey(r), list) {
 			return
 		}
 		s.stampLocalStoreResponse(w, r, workspaceKey(r))

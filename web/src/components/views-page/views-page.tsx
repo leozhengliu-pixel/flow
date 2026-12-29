@@ -517,7 +517,7 @@ const ViewRow = memo(function ViewRow({
     </a>
   );
   return (
-    <DeferredMenu trigger={row}>{slot => <ContextMenu.Root>
+    <DeferredMenu contextMenu trigger={row}>{slot => <ContextMenu.Root>
       <ContextMenu.Trigger asChild>{slot}</ContextMenu.Trigger>
       <ContextMenu.Portal>
         <ContextMenu.Content data-flow-motion="floating"

@@ -18,7 +18,7 @@ const pendingRatings = new Map<string, symbol>()
 type Rating = NonNullable<AgentFeedback['rating']>
 
 function ActionButton({ label, pressed, onClick, children }: { label: string; pressed?: boolean; onClick: () => void; children: React.ReactNode }) {
-  return <DeferredMenu trigger={
+  return <DeferredMenu hintOnly trigger={
     <button aria-label={label} aria-pressed={pressed} className={styles.action} data-pressed={pressed || undefined} onClick={onClick} type="button">
       <span aria-hidden="true">{children}</span>
     </button>

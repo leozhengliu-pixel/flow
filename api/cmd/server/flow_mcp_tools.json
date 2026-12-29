@@ -23,7 +23,7 @@
         "documentId": { "type": "string", "description": "Document ID or slug (provide exactly one parent)" },
         "initiativeId": { "type": "string", "description": "Initiative name, ID, identifier (e.g., INIT-123), or slug (provide exactly one parent)" },
         "issueId": { "type": "string", "description": "Issue ID or identifier (e.g., LIN-123) (provide exactly one parent)" },
-        "limit": { "type": "integer", "minimum": 1, "description": "Max results (default 50, max 250)", "default": 50, "maximum": 250 },
+        "limit": { "type": "integer", "minimum": 1, "description": "Request 1-250 results (default 50). Each page returns at most 100. Pass nextCursor as cursor to continue.", "default": 50, "maximum": 250 },
         "milestoneId": { "type": "string", "description": "Milestone UUID (provide exactly one parent). Resolve milestone names via `list_milestones` first." },
         "orderBy": { "type": "string", "description": "Sort: createdAt | updatedAt", "enum": ["createdAt", "updatedAt"] },
         "projectId": { "type": "string", "description": "Project name, ID, identifier (e.g., PROJ-123), or slug (provide exactly one parent)" },
@@ -187,7 +187,7 @@
       "required": [],
       "properties": {
         "cursor": { "type": "string", "description": "Next page cursor" },
-        "limit": { "type": "integer", "minimum": 1, "description": "Max results (default 50, max 250)", "default": 50, "maximum": 250 },
+        "limit": { "type": "integer", "minimum": 1, "description": "Request 1-250 results (default 50). Each page returns at most 100. Pass nextCursor as cursor to continue.", "default": 50, "maximum": 250 },
         "name": { "type": "string", "description": "Filter by name" },
         "orderBy": { "type": "string", "description": "Sort: createdAt | updatedAt", "enum": ["createdAt", "updatedAt"] }
       }
@@ -202,7 +202,7 @@
       "required": [],
       "properties": {
         "cursor": { "type": "string", "description": "Next page cursor" },
-        "limit": { "type": "integer", "minimum": 1, "description": "Max results (default 50, max 250)", "default": 50, "maximum": 250 },
+        "limit": { "type": "integer", "minimum": 1, "description": "Request 1-250 results (default 50). Each page returns at most 100. Pass nextCursor as cursor to continue.", "default": 50, "maximum": 250 },
         "name": { "type": "string", "description": "Filter by name" },
         "orderBy": { "type": "string", "description": "Sort: createdAt | updatedAt", "enum": ["createdAt", "updatedAt"] }
       }
@@ -217,7 +217,7 @@
       "required": [],
       "properties": {
         "cursor": { "type": "string", "description": "Next page cursor" },
-        "limit": { "type": "integer", "minimum": 1, "description": "Max results (default 50, max 250)", "default": 50, "maximum": 250 },
+        "limit": { "type": "integer", "minimum": 1, "description": "Request 1-250 results (default 50). Each page returns at most 100. Pass nextCursor as cursor to continue.", "default": 50, "maximum": 250 },
         "orderBy": { "type": "string", "description": "Sort: createdAt | updatedAt", "enum": ["createdAt", "updatedAt"] }
       }
     }
@@ -233,7 +233,7 @@
         "createdAt": { "type": "string", "description": "Created after: ISO-8601 date/duration (e.g., -P1D)" },
         "cursor": { "type": "string", "description": "Next page cursor" },
         "includeArchived": { "type": "boolean", "description": "Include archived items" },
-        "limit": { "type": "integer", "minimum": 1, "description": "Max results (default 50, max 250)", "default": 50, "maximum": 250 },
+        "limit": { "type": "integer", "minimum": 1, "description": "Request 1-250 results (default 50). Each page returns at most 100. Pass nextCursor as cursor to continue.", "default": 50, "maximum": 250 },
         "orderBy": { "type": "string", "description": "Sort: createdAt | updatedAt", "enum": ["createdAt", "updatedAt"] },
         "query": { "type": "string", "description": "Search query" },
         "updatedAt": { "type": "string", "description": "Updated after: ISO-8601 date/duration (e.g., -P1D)" }
@@ -249,7 +249,7 @@
       "required": [],
       "properties": {
         "cursor": { "type": "string", "description": "Next page cursor" },
-        "limit": { "type": "integer", "minimum": 1, "description": "Max results (default 50, max 250)", "default": 50, "maximum": 250 },
+        "limit": { "type": "integer", "minimum": 1, "description": "Request 1-250 results (default 50). Each page returns at most 100. Pass nextCursor as cursor to continue.", "default": 50, "maximum": 250 },
         "name": { "type": "string", "description": "Filter by name" },
         "orderBy": { "type": "string", "description": "Sort: createdAt | updatedAt", "enum": ["createdAt", "updatedAt"] },
         "team": { "type": "string", "description": "Team name or ID" }
@@ -270,7 +270,7 @@
         "fields": { "type": "array", "description": "Fields to include in each result. `id` is always included. Omit or pass an empty array for the default response.", "items": { "type": "string", "enum": ["id", "title", "content", "url", "createdAt", "updatedAt", "archivedAt", "creator", "updatedBy", "project", "initiative", "team", "issue"] } },
         "includeArchived": { "type": "boolean", "description": "Include archived items" },
         "initiativeId": { "type": "string", "description": "Filter by initiative ID" },
-        "limit": { "type": "integer", "minimum": 1, "description": "Max results (default 50, max 250)", "default": 50, "maximum": 250 },
+        "limit": { "type": "integer", "minimum": 1, "description": "Request 1-250 results (default 50). Each page returns at most 100. Pass nextCursor as cursor to continue.", "default": 50, "maximum": 250 },
         "orderBy": { "type": "string", "description": "Sort: createdAt | updatedAt", "enum": ["createdAt", "updatedAt"] },
         "projectId": { "type": "string", "description": "Filter by project ID" },
         "query": { "type": "string", "description": "Keywords that must all appear in the title or body (in any order); best matches first" },
@@ -327,7 +327,7 @@
       "properties": {
         "author": { "type": "string", "description": "Filter by author ID, name, email, or \"me\"" },
         "cursor": { "type": "string", "description": "Next page cursor" },
-        "limit": { "type": "integer", "minimum": 1, "description": "Max results (default 50, max 250)", "default": 50, "maximum": 250 },
+        "limit": { "type": "integer", "minimum": 1, "description": "Request 1-250 results (default 50). Each page returns at most 100. Pass nextCursor as cursor to continue.", "default": 50, "maximum": 250 },
         "orderBy": { "type": "string", "description": "Sort: createdAt | updatedAt", "enum": ["createdAt", "updatedAt"] },
         "owner": { "type": "string", "description": "Filter returned diffs by repository owner" },
         "query": { "type": "string", "description": "Broad search by title, branch, PR number, or bare slug" },
@@ -354,7 +354,7 @@
         "includeSubInitiatives": { "type": "boolean", "description": "Include sub-initiatives" },
         "label": { "type": "string", "description": "Label name or ID" },
         "leadTeam": { "type": "string", "description": "Lead team name, key, or ID" },
-        "limit": { "type": "integer", "minimum": 1, "description": "Max results (default 50, max 250)", "default": 50, "maximum": 250 },
+        "limit": { "type": "integer", "minimum": 1, "description": "Request 1-250 results (default 50). Each page returns at most 100. Pass nextCursor as cursor to continue.", "default": 50, "maximum": 250 },
         "orderBy": { "type": "string", "description": "Sort: createdAt | updatedAt", "enum": ["createdAt", "updatedAt"] },
         "owner": { "type": "string", "description": "User ID, name, email, or \"me\"" },
         "parentInitiative": { "type": "string", "description": "Parent initiative. Initiative name, ID, identifier (e.g., INIT-123), or slug" },
@@ -434,7 +434,7 @@
       "required": [],
       "properties": {
         "cursor": { "type": "string", "description": "Next page cursor" },
-        "limit": { "type": "integer", "minimum": 1, "description": "Max results (default 50, max 250)", "default": 50, "maximum": 250 },
+        "limit": { "type": "integer", "minimum": 1, "description": "Request 1-250 results (default 50). Each page returns at most 100. Pass nextCursor as cursor to continue.", "default": 50, "maximum": 250 },
         "orderBy": { "type": "string", "description": "Sort: createdAt | updatedAt", "enum": ["createdAt", "updatedAt"] },
         "query": { "type": "string", "description": "Filter by name or email" },
         "team": { "type": "string", "description": "Team name or ID" }
@@ -455,7 +455,7 @@
         "includeStages": { "type": "boolean", "description": "Include each pipeline's stages" },
         "includeTeams": { "type": "boolean", "description": "Include each pipeline's teams" },
         "isProduction": { "type": "boolean", "description": "Filter by production pipeline flag" },
-        "limit": { "type": "integer", "minimum": 1, "description": "Max results (default 50, max 250)", "default": 50, "maximum": 250 },
+        "limit": { "type": "integer", "minimum": 1, "description": "Request 1-250 results (default 50). Each page returns at most 100. Pass nextCursor as cursor to continue.", "default": 50, "maximum": 250 },
         "orderBy": { "type": "string", "description": "Sort: createdAt | updatedAt", "enum": ["createdAt", "updatedAt"] },
         "query": { "type": "string", "description": "Search pipeline name" },
         "team": { "type": "string", "description": "Team name or ID" },
@@ -484,7 +484,7 @@
         "hasCustomerRequests": { "type": "boolean", "description": "Filter to issues with (true) or without (false) customer requests" },
         "hasSubIssues": { "type": "boolean", "description": "Filter to issues with (true) or without (false) sub-issues" },
         "label": { "type": "string", "description": "Label name or ID" },
-        "limit": { "type": "integer", "minimum": 1, "description": "Max results (default 50, max 250)", "default": 50, "maximum": 250 },
+        "limit": { "type": "integer", "minimum": 1, "description": "Request 1-250 results (default 50). Each page returns at most 100. Pass nextCursor as cursor to continue.", "default": 50, "maximum": 250 },
         "orderBy": { "type": "string", "description": "Sort: createdAt | updatedAt", "enum": ["createdAt", "updatedAt"] },
         "parentId": { "type": "string", "description": "Parent issue ID or identifier (e.g., LIN-123)" },
         "priority": { "type": "integer", "minimum": 0, "maximum": 4, "description": "0=None, 1=Urgent, 2=High, 3=Medium, 4=Low" },
@@ -539,7 +539,7 @@
         "includeArchived": { "type": "boolean", "description": "Include archived items" },
         "includeContent": { "type": "boolean", "description": "Include markdown release notes content" },
         "includeReleases": { "type": "boolean", "description": "Include associated releases" },
-        "limit": { "type": "integer", "minimum": 1, "description": "Max results (default 50, max 250)", "default": 50, "maximum": 250 },
+        "limit": { "type": "integer", "minimum": 1, "description": "Request 1-250 results (default 50). Each page returns at most 100. Pass nextCursor as cursor to continue.", "default": 50, "maximum": 250 },
         "orderBy": { "type": "string", "description": "Sort: createdAt | updatedAt", "enum": ["createdAt", "updatedAt"] },
         "pipeline": { "type": "string", "description": "Release pipeline ID, slug, or exact name" },
         "query": { "type": "string", "description": "Search release notes title" },
@@ -561,7 +561,7 @@
         "hasReleaseNotes": { "type": "boolean", "description": "Filter to releases that do (true) or do not (false) have release notes" },
         "includeArchived": { "type": "boolean", "description": "Include archived items" },
         "includeReleaseNotes": { "type": "boolean", "description": "Include associated release notes" },
-        "limit": { "type": "integer", "minimum": 1, "description": "Max results (default 50, max 250)", "default": 50, "maximum": 250 },
+        "limit": { "type": "integer", "minimum": 1, "description": "Request 1-250 results (default 50). Each page returns at most 100. Pass nextCursor as cursor to continue.", "default": 50, "maximum": 250 },
         "orderBy": { "type": "string", "description": "Sort: createdAt | updatedAt", "enum": ["createdAt", "updatedAt"] },
         "pipeline": { "type": "string", "description": "Release pipeline ID, slug, or exact name" },
         "query": { "type": "string", "description": "Search release name or version" },
@@ -585,7 +585,7 @@
         "id": { "type": "string", "description": "Status update ID - if provided, returns this specific update" },
         "includeArchived": { "type": "boolean", "description": "Include archived items" },
         "initiative": { "type": "string", "description": "Initiative name, ID, identifier (e.g., INIT-123), or slug" },
-        "limit": { "type": "integer", "minimum": 1, "description": "Max results (default 50, max 250)", "default": 50, "maximum": 250 },
+        "limit": { "type": "integer", "minimum": 1, "description": "Request 1-250 results (default 50). Each page returns at most 100. Pass nextCursor as cursor to continue.", "default": 50, "maximum": 250 },
         "orderBy": { "type": "string", "description": "Sort: createdAt | updatedAt", "enum": ["createdAt", "updatedAt"] },
         "project": { "type": "string", "description": "Project name, ID, identifier (e.g., PROJ-123), or slug" },
         "type": { "type": "string", "description": "Type of status update", "enum": ["project", "initiative"] },
@@ -957,7 +957,7 @@
       "required": ["project"],
       "properties": {
         "cursor": { "type": "string", "description": "Next page cursor" },
-        "limit": { "type": "integer", "minimum": 1, "description": "Max results (default 50, max 250)", "default": 50, "maximum": 250 },
+        "limit": { "type": "integer", "minimum": 1, "description": "Request 1-250 results (default 50). Each page returns at most 100. Pass nextCursor as cursor to continue.", "default": 50, "maximum": 250 },
         "project": { "type": "string", "description": "Project name, ID, or slug" }
       }
     }
@@ -1004,7 +1004,7 @@
       "required": [],
       "properties": {
         "cursor": { "type": "string", "description": "Next page cursor" },
-        "limit": { "type": "integer", "minimum": 1, "description": "Max results (default 50, max 250)", "default": 50, "maximum": 250 },
+        "limit": { "type": "integer", "minimum": 1, "description": "Request 1-250 results (default 50). Each page returns at most 100. Pass nextCursor as cursor to continue.", "default": 50, "maximum": 250 },
         "query": { "type": "string", "description": "Filter by view name or description" },
         "resource": { "type": "string", "description": "Resource the view lists, e.g. issues or projects" },
         "team": { "type": "string", "description": "Team name, key, or ID" }
@@ -1020,7 +1020,7 @@
       "required": [],
       "properties": {
         "cursor": { "type": "string", "description": "Next page cursor" },
-        "limit": { "type": "integer", "minimum": 1, "description": "Max results (default 50, max 250)", "default": 50, "maximum": 250 },
+        "limit": { "type": "integer", "minimum": 1, "description": "Request 1-250 results (default 50). Each page returns at most 100. Pass nextCursor as cursor to continue.", "default": 50, "maximum": 250 },
         "query": { "type": "string", "description": "Filter by template name" },
         "team": { "type": "string", "description": "Team name, key, or ID" },
         "type": { "type": "string", "enum": ["issue", "project", "document"], "description": "Only templates of this kind" }
@@ -1037,7 +1037,7 @@
       "properties": {
         "cursor": { "type": "string", "description": "Next page cursor" },
         "includeRequests": { "type": "boolean", "description": "Include each customer's requests (customer needs)" },
-        "limit": { "type": "integer", "minimum": 1, "description": "Max results (default 50, max 250)", "default": 50, "maximum": 250 },
+        "limit": { "type": "integer", "minimum": 1, "description": "Request 1-250 results (default 50). Each page returns at most 100. Pass nextCursor as cursor to continue.", "default": 50, "maximum": 250 },
         "query": { "type": "string", "description": "Filter by customer name or domain" }
       }
     }
@@ -1588,7 +1588,7 @@
         "id": { "type": "string", "description": "Agent session ID" },
         "includeSteps": { "type": "boolean", "description": "Include the agent's thoughts, actions and streamed output (default false)" },
         "cursor": { "type": "string", "description": "Return messages after this message ID (`nextCursor` of the previous page)" },
-        "limit": { "type": "integer", "minimum": 1, "maximum": 250, "default": 100, "description": "Max messages (default 100, max 250)" }
+        "limit": { "type": "integer", "minimum": 1, "maximum": 250, "default": 100, "description": "Request 1-250 messages (default 100). Each page returns at most 100. Pass nextCursor as cursor to continue." }
       }
     }
   },

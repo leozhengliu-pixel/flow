@@ -1,3 +1,4 @@
+import { StatusName } from '@/components/property/status-name'
 import * as Tooltip from '@radix-ui/react-tooltip'
 import { useState, type MouseEvent } from 'react'
 import { useI18n } from '@/i18n/i18n'
@@ -102,7 +103,7 @@ function IssueRelationCard({ issue, onOpen }: { issue: Issue; onOpen: () => void
       <button type="button" className="issue-relation-card__title" onClick={onOpen} data-i18n-ignore>{issue.title}</button>
     </div>
     <div className="issue-relation-card__properties">
-      <span className="issue-relation-card__status"><StatusIcon state={tintedState(issue.state)} size={14}/><span data-i18n-ignore>{issue.state.name}</span></span>
+      <span className="issue-relation-card__status"><StatusIcon state={tintedState(issue.state)} size={14}/><StatusName state={issue.state}/></span>
       {issue.priority > 0 && <span className="issue-relation-card__priority"><PriorityIcon priority={issue.priority} size={16}/><span>{t(PRIORITY_NAMES[Math.max(0, Math.min(4, issue.priority))])}</span></span>}
     </div>
   </div>

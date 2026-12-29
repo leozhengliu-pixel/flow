@@ -579,7 +579,28 @@ export function listIssueRecords(filters: IssueQueryInput = {}, signal?: AbortSi
     if (value === undefined) continue
     params.set(key, key === 'filter' || key === 'groupCases' ? JSON.stringify(value) : Array.isArray(value) ? value.join(',') : String(value))
   }
-  const page = request<IssueQueryPage>(`/api/issue-records?${params}`, { signal, ...(workspaceKey ? { headers: { 'X-Workspace-Key': workspaceKey } } : {}) })
+  const send = workspaceRequest(workspaceKey || currentWorkspaceKey())
+  const read = () => send<IssueQueryPage>(`/api/issue-records?${params}`, { signal })
+  const page = read()
+  // Pickers and ID refreshes consume one window. Pagers pass cursor even on their first read and cache each page separately.
+  const target = Math.min(filters.limit ?? 0, 500)
+  if (target > 100 && !('cursor' in filters) && !filters.includeStatusHistory && !filters.includeViewerActivity && !filters.nested) {
+    return page.then(async result => {
+      const seen = new Set<string>()
+      while (result.hasMore && result.items.length < target) {
+        const cursor = result.nextCursor
+        if (!cursor || seen.has(cursor)) throw new Error('Invalid issue cursor')
+        seen.add(cursor)
+        params.set('cursor', cursor)
+        params.set('limit', String(target - result.items.length))
+        const more = await read()
+        result.items.push(...more.items)
+        result.nextCursor = more.nextCursor
+        result.hasMore = more.hasMore
+      }
+      return result
+    })
+  }
   if (!filters.includeViewerActivity) return page
   return page.then(result => {
     const decorate = (issue: Issue) => ({ ...issue, myActivityAt: result.viewerActivity?.[issue.id] })
@@ -2429,18 +2450,21 @@ export function deleteDraft(id: string, workspace?: string, updatedAt?: string, 
 export function deleteAllDrafts(revisions: Record<string, string>): Promise<void> {
   return request("/api/drafts", jsonRequest("DELETE", { revisions }));
 }
-export async function listDrafts(workspaceKey?: string, signal?: AbortSignal, onPartial: (error: unknown) => void = error => { throw error }): Promise<Draft[]> {
+export async function listDrafts(workspaceKey?: string, signal?: AbortSignal, onPartial?: (error: unknown) => void): Promise<Draft[]> {
   const drafts: Draft[] = [];
   const headers = workspaceKey ? { "X-Workspace-Key": workspaceKey } : undefined;
   const seen = new Set<string>();
   let cursor: string | null = null;
   do {
     const path: string = cursor ? `/api/drafts?cursor=${encodeURIComponent(cursor)}` : "/api/drafts";
-    const page = await request<Draft[]>(path, {
+    const init = {
       headers, signal,
-      onResponse: response => { cursor = response.headers?.get("X-Next-Cursor") ?? null; },
-    }).catch(error => {
-      if (!drafts.length || signal?.aborted) throw error;
+      onResponse: (response: Response) => { cursor = response.headers?.get("X-Next-Cursor") ?? null; },
+    };
+    // Startup publishes completed pages and schedules its own retry.
+    const pending = onPartial ? requestRetryingBusy<Draft[]>(path, init, 1) : request<Draft[]>(path, init);
+    const page = await pending.catch(error => {
+      if (!onPartial || !drafts.length || signal?.aborted) throw error;
       onPartial(error);
       return null;
     });
@@ -2935,8 +2959,10 @@ export function createAgentSessionFeedback(id: string, comment: string): Promise
   return request(`/api/agent/sessions/${encodeURIComponent(id)}/feedback`, jsonRequest("POST", { comment }));
 }
 /** Stops the reply running for a chat (it keeps running on the server when the page goes away). */
-export function stopAgentSession(id: string, messageId?: string): Promise<void> {
-  return request(`/api/agent/sessions/${encodeURIComponent(id)}/stop${messageId ? "?messageId=" + encodeURIComponent(messageId) : ""}`, { method: "POST" });
+export function stopAgentSession(id: string, messageId?: string, scope?: { workspace: string; owner: AbortSignal }): Promise<void> {
+  const url = `/api/agent/sessions/${encodeURIComponent(id)}/stop${messageId ? "?messageId=" + encodeURIComponent(messageId) : ""}`;
+  if (scope) return requestRetryingBusy<void>(url, { method: "POST", headers: { "X-Workspace-Key": scope.workspace }, signal: scope.owner }, 1);
+  return request(url, { method: "POST" });
 }
 export function createAgentSession(input: {
   message: string;

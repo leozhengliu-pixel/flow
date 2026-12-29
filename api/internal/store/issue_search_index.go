@@ -604,6 +604,14 @@ func (s *SQLiteStore) readIssueSearchProjections(ctx context.Context, prefix, fr
 	return items, nil
 }
 
+// IssueIDSearchLimit applies the ID search default to missing or out-of-range sizes.
+func IssueIDSearchLimit(limit int) int {
+	if limit < 1 || limit > 20000 {
+		return 5000
+	}
+	return limit
+}
+
 // SearchIssueIDs returns the ids of visible issues whose identifier, title or
 // description contain text, narrowed by the query's other predicates. More than
 // limit hits report truncated.
@@ -612,9 +620,7 @@ func (s *SQLiteStore) SearchIssueIDs(ctx context.Context, q IssueRecordQuery, te
 	if text == "" {
 		return []string{}, false, nil
 	}
-	if limit < 1 || limit > 20000 {
-		limit = 5000
-	}
+	limit = IssueIDSearchLimit(limit)
 	q.Text, q.SearchText = "", ""
 	if err := s.applyIssueRecordScope(ctx, &q); err != nil {
 		return nil, false, err

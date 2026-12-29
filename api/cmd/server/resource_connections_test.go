@@ -222,6 +222,9 @@ func TestScaleResourceConnectionsHTTPTable(t *testing.T) {
 				}
 				cursor := (pageKey{At: at, ID: cursorID}).cursor("createdAt")
 				queries := []string{"", "first=1", "last=1", "first=2&after=" + cursor, "last=2&before=" + cursor, "includeArchived=TRUE", "first=0", "filter=" + url.QueryEscape(`{"unknown":{"eq":"x"}}`)}
+				queries = append(queries,
+					"first=1&after="+(pageKey{At: at, ID: cursorID, Occurrence: 1}).cursor("createdAt"),
+					"last=1&before="+(pageKey{At: at, ID: cursorID, Occurrence: 2}).cursor("createdAt"))
 				switch kind {
 				case "projects":
 					queries = append(queries, "orderBy=updatedAt&first=2", "teamId="+f.public, "includeArchived=true", "filter="+url.QueryEscape(`{"name":{"contains":"Last"}}`), "filter="+url.QueryEscape(`{"lead":{"displayName":{"eq":"Stored Display"}},"status":{"name":{"eq":"Active"}}}`))

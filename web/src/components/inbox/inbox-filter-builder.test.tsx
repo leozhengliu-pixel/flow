@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -8,6 +8,25 @@ import { I18nProvider } from '@/i18n/i18n'
 import { InboxFilterBuilder } from './inbox-filter-builder'
 
 describe('InboxFilterBuilder', () => {
+  it('returns focus to Add filter on Escape from the phone search', async () => {
+    const user = userEvent.setup()
+    const media = window.matchMedia, resizeObserver = globalThis.ResizeObserver
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 767px)', media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    try {
+      render(<I18nProvider><InboxFilterBuilder filters={[]} onFiltersChange={vi.fn()}/></I18nProvider>)
+      const trigger = screen.getByRole('button', { name: 'Add filter' })
+      trigger.focus()
+      await user.keyboard('{Enter}')
+      expect(await screen.findByLabelText('Command menu')).toHaveFocus()
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(trigger).toHaveFocus())
+    } finally {
+      vi.stubGlobal('matchMedia', media)
+      vi.stubGlobal('ResizeObserver', resizeObserver)
+    }
+  })
+
   it('applies a phone filter value found directly from the property search', async () => {
     const user = userEvent.setup()
     const media = window.matchMedia, resizeObserver = globalThis.ResizeObserver
@@ -83,6 +102,20 @@ describe('InboxFilterBuilder', () => {
     const menu = screen.getByRole('dialog', {name:'Add filter'})
     expect(menu).toHaveAttribute('data-additional', 'true')
     expect(within(menu).queryByText('F')).not.toBeInTheDocument()
+  })
+
+  it('keeps the Inbox value filter open during composition', async () => {
+    const nextFrame = controlAnimationFrames()
+    const user = userEvent.setup()
+    render(<I18nProvider><InboxFilterBuilder filters={[]} onFiltersChange={vi.fn()}/></I18nProvider>)
+    await user.keyboard('f')
+    await user.type(screen.getByLabelText('Command menu'), 'Issue priority{Enter}')
+    nextFrame()
+    const input = screen.getByLabelText('Command menu')
+    fireEvent.keyDown(input, { key: 'ArrowLeft', isComposing: true })
+    expect(screen.queryByRole('option', { name: 'Notification type' })).toBeNull()
+    fireEvent.keyDown(input, { key: 'ArrowLeft' })
+    expect(screen.getByRole('option', { name: 'Notification type' })).toBeVisible()
   })
 
   it('navigates command stages and applies a matching value with the keyboard', async () => {

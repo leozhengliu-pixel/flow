@@ -46,4 +46,16 @@ func TestSimilarIssuesEndpoint(t *testing.T) {
 	if len(got.Results) != 1 || got.Results[0].Issue.ID != match.ID {
 		t.Fatalf("expected the checkout issue, got %#v", got.Results)
 	}
+	for range 21 {
+		requestJSON[domain.Issue](t, handler, http.MethodPost, "/api/issue-records", map[string]any{"title": target.Title, "description": target.Description}, http.StatusCreated)
+	}
+	for _, tc := range []struct {
+		limit string
+		want  int
+	}{{"1", 1}, {"20", 20}, {"21", 5}, {"101", 5}} {
+		page := requestJSON[struct{ Results []similarIssueResult }](t, handler, http.MethodGet, "/api/issue-records/"+target.ID+"/similar?limit="+tc.limit, nil, http.StatusOK)
+		if len(page.Results) != tc.want {
+			t.Errorf("similar limit=%s returned %d", tc.limit, len(page.Results))
+		}
+	}
 }

@@ -9,7 +9,7 @@
   .li-page .li-row, .li-page .li-columns { column-gap: 6px; }
   .li-page .li-toolbar-actions .li-icon-button { background: var(--project-toolbar-bg); color: var(--project-toolbar-icon-fg); }
   .li-page .li-columns button { padding-inline: 6px; }
-  .li-page .li-columns button:not([aria-label="Order by Name"]) { margin-inline: -6px; }
+  .li-page .li-columns button:not([data-column="name"]) { margin-inline: -6px; }
   .li-page .li-columns { color: var(--issue-muted); font-weight: 450; }
   .li-page .li-columns > span { padding: 0 12px 0 0; }
   .li-page .li-page-header h2,
@@ -34,9 +34,9 @@
   .li-detail-toolbar nav > a { box-sizing: border-box; height: 28px; padding: 0 10px; border: .5px solid transparent; border-radius: 9999px; font: 500 12px var(--font); line-height: normal; }
   .li-detail .li-detail-toolbar button { height: 28px; padding-inline: 2px; }
   .li-detail-toolbar > div > button[aria-expanded="true"] { background: var(--project-toolbar-open-bg); color: var(--bright); }
-  .li-detail-toolbar nav > button[aria-label="Add new view"] { color: var(--theme-text-primary); background: transparent; }
-  .li-detail-toolbar nav > button[aria-label="Add new view"] .li-detail-desktop-icon { fill: var(--issue-dim); }
-  .li-detail-toolbar > div > button[aria-label*="initiative updates"] { display: none; }
+  .li-detail-toolbar nav > button[data-add-view] { color: var(--theme-text-primary); background: transparent; }
+  .li-detail-toolbar nav > button[data-add-view] .li-detail-desktop-icon { fill: var(--issue-dim); }
+  .li-detail-toolbar > div > button[data-initiative-updates] { display: none; }
   .li-detail-body.has-details .li-detail-main { max-width: calc(100% - 400px); }
   .li-detail .li-overview { width: min(805px, calc(100% - 96px)); margin: 0 auto; padding: 64px 0 90px; }
   .li-overview { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 16px; }
@@ -61,7 +61,7 @@
   .li-overview .li-properties .lp-project-property-trigger > .li-owner-glyph { width: 18px; height: 18px; }
   .li-overview .li-target-glyph { width: 16px; height: 16px; }
   .li-overview .li-resource-add { padding: 3px 6px; font-weight: 500; }
-  .li-overview .li-properties .phone-property-trigger:has(button[aria-label="Lead team"]),
+  .li-overview .li-properties .phone-property-trigger:has(button[data-property="lead team"][data-empty="true"]),
   .li-overview .li-properties button[data-property="lead team"],
   .li-overview .li-properties .li-team-picker:not(:has(.li-team-mark)) { display: none; }
   .li-overview .li-first-update.has-update { display: none; }

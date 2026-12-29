@@ -29,6 +29,15 @@ The generated SDK excludes internal routes, including Inbox pagination.
 The [Inbox page contract](../../docs/api.md#inbox-pages) describes when
 `skipUnreadCount` omits the count from a cursor response.
 
+## List limits
+
+By default the server signals high list volume and continues serving pages.
+When an administrator enables refusal, a list 429 supplies `listLimit`,
+`listRemaining` (zero), `listResetAt` (a Date) and `retryAfter` (seconds)
+on the error’s `rateLimit`. Wait at least that long before requesting the same
+page. SDK retries are off by default. If enabled, a delay above `maxDelayMs`
+returns the error to the caller.
+
 ## Development
 
 ```bash
