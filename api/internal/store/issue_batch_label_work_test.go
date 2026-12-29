@@ -32,4 +32,8 @@ func TestIssueBatchLabelMixedResultOrder(t *testing.T) {
 	if first != last || last >= distinct {
 		t.Fatalf("unchanged issue first %d, last %d, all distinct %d", first, last, distinct)
 	}
+	wide := append(slices.Clone(shared), domain.IssueLabel{})
+	if got := work(wide[:1], wide[:1:1], wide[:1]); got != last {
+		t.Fatalf("different capacities charged %d, want %d", got, last)
+	}
 }
