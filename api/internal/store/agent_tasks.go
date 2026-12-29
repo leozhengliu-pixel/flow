@@ -203,7 +203,7 @@ func (s *SQLiteStore) listAgentTasks(ctx context.Context, workspace, issueID, ap
 			where += " AND status IN ('pending','active','awaitingInput')"
 		}
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+agentTaskColumns+` FROM application_agent_tasks WHERE `+where+` ORDER BY created_at DESC,id DESC LIMIT 100`, args...)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+agentTaskColumns+` FROM application_agent_tasks WHERE `+where+` ORDER BY created_at DESC,id DESC LIMIT ?`, append(args, domain.MaxListPageSize)...)
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +223,7 @@ func (s *SQLiteStore) AgentActivities(ctx context.Context, workspace, id, after 
 	if _, err := s.AgentTask(ctx, workspace, id); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT data FROM application_agent_activities WHERE session_id=? AND id>? ORDER BY id LIMIT 100`, id, after)
+	rows, err := s.db.QueryContext(ctx, `SELECT data FROM application_agent_activities WHERE session_id=? AND id>? ORDER BY id LIMIT ?`, id, after, domain.MaxListPageSize)
 	if err != nil {
 		return nil, err
 	}

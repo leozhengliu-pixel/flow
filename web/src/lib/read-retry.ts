@@ -21,13 +21,13 @@ export function readRefused(error: unknown) {
 }
 
 export function retryAfter(error: unknown) {
-  return error instanceof ApiError ? Math.min(300_000, error.retryAfterMs ?? 0) : 0
+  return error instanceof ApiError ? Math.min(error.listLimited ? 86_400_000 : 300_000, error.retryAfterMs ?? 0) : 0
 }
 
 export async function pausePaging(signal = currentReadSession(), scroller?: string, error?: unknown) {
   const scroll = new AbortController()
   const wake = (event: Event) => { if (event.target instanceof Element && scroller && event.target.matches(scroller)) scroll.abort() }
-  if (scroller) window.addEventListener('scroll', wake, true)
+  if (scroller && !retryAfter(error)) window.addEventListener('scroll', wake, true)
   try { await abortableDelay(Math.max(5000, retryAfter(error)), AbortSignal.any([signal, scroll.signal])) }
   catch { signal.throwIfAborted() }
   finally { if (scroller) window.removeEventListener('scroll', wake, true) }

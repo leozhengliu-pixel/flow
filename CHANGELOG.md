@@ -8,6 +8,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Flow checks up to five decoding passes before routing and preserves literal percent signs in stored links. Invalid paths return HTTP 400 with `invalid_path`.
+- REST connections return at most 100 rows and keep accepting their previous input ranges.
+- Browser sessions can still load 500 issue records per page. API keys and OAuth tokens receive up to 100.
+- Browser sessions keep 200-row project, initiative and document histories and 500-row notification pages. API keys and OAuth tokens receive up to 100 rows per page on these routes.
+- Related issues still cover up to 500 IDs. The plain audit list and loop run event list keep their 1,000-row ceilings. Issue ID search still defaults to 5,000 and returns up to 20,000 IDs with a truncation flag.
+- Drafts and change lists return up to 100 rows per page. Domain events keep their 500-entry pages.
+- REST cursors preserve repeated nodes in both directions. In the SDK, use `fetchPrevious()` to collect earlier pages.
+- Directory provisioning and paged MCP tools return at most 100 results per page. `list_projects` keeps its limit of 50. Label cursors keep their place when a label is archived.
+- Coding runners receive up to 100 inbox items per poll.
 - Batch edits can save 1,000 issues with hundreds of different creators and subscribers.
 - Moving an issue between teams keeps the latest saved text and revision history of attached documents.
 - Opening a project through an old address takes fewer database reads when several projects have used it.

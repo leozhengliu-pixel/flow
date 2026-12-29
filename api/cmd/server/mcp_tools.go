@@ -359,7 +359,7 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 			if resourceType != "issue" && item.ResourceType != resourceType {
 				return true
 			}
-			return item.ArchivedAt != nil || lowerArg(args, "name") != "" && !containsFold(item.Name, lowerArg(args, "name"))
+			return lowerArg(args, "name") != "" && !containsFold(item.Name, lowerArg(args, "name"))
 		})
 		if teamQuery := stringArg(args, "team"); teamQuery != "" {
 			team, err := mcpFindTeam(data, teamQuery)
@@ -368,7 +368,30 @@ func (s *server) runFlowTool(ctx context.Context, actor mcpActor, name string, a
 			}
 			items = slices.DeleteFunc(items, func(item domain.IssueLabel) bool { return !labelScopeIsWorkspace(item.Scope) && item.Scope != team.ID })
 		}
-		return paginate(items, args), nil
+		// Anchor before archive filtering. Legacy offsets still count active labels.
+		start := 0
+		if raw, ok := strings.CutPrefix(stringArg(args, "cursor"), "label:"); ok {
+			position, id, _ := strings.Cut(raw, ":")
+			index, err := strconv.Atoi(position)
+			if err != nil || index < 0 || index >= len(items) || items[index].ID != id {
+				return nil, fmt.Errorf("label cursor no longer matches, restart the list")
+			}
+			start = index + 1
+			args = maps.Clone(args)
+			delete(args, "cursor")
+		}
+		active, positions := items[:0], make([]int, 0, len(items)-start)
+		for i, item := range items[start:] {
+			if item.ArchivedAt == nil {
+				active = append(active, item)
+				positions = append(positions, start+i)
+			}
+		}
+		page := paginate(active, args)
+		if end, err := strconv.Atoi(page["nextCursor"].(string)); err == nil {
+			page["nextCursor"] = fmt.Sprintf("label:%d:%s", positions[end-1], active[end-1].ID)
+		}
+		return page, nil
 	case "list_issues":
 		return s.pagedMCPIssues(ctx, actor, data, args)
 	case "count_issues":
@@ -1089,7 +1112,7 @@ func (s *server) pagedMCPIssues(ctx context.Context, actor mcpActor, data domain
 		}
 		anchor, q.Cursor = cursor.Anchor, cursor.Cursor
 	}
-	q.Limit = min(max(intArg(args, "limit", 50), 1), 250)
+	q.Limit = listPageSize(nil, max(intArg(args, "limit", 50), 1))
 	q.Sort = stringArg(args, "orderBy")
 	if q.Sort == "" {
 		q.Sort = "createdAt"
@@ -1500,7 +1523,7 @@ func (s *server) listMCPComments(ctx context.Context, data domain.Bootstrap, arg
 	}
 	id := provided[0]
 	page := func(resource string) (any, error) {
-		items, cursor, err := s.store.ResourceCommentsPage(ctx, data.Workspace.URLKey, resource, stringArg(args, "cursor"), intArg(args, "limit", 50))
+		items, cursor, err := s.store.ResourceCommentsPage(ctx, data.Workspace.URLKey, resource, stringArg(args, "cursor"), listPageSize(nil, intArg(args, "limit", 50)))
 		return map[string]any{"items": items, "nextCursor": cursor}, err
 	}
 	if issue, err := mcpFindIssue(data, id); err == nil {
@@ -1513,7 +1536,7 @@ func (s *server) listMCPComments(ctx context.Context, data domain.Bootstrap, arg
 		return paginate(initiative.Comments, args), nil
 	}
 	if document, err := mcpFindDocument(data, id); err == nil {
-		items, cursor, err := s.store.ResourceCommentsPage(ctx, data.Workspace.URLKey, document.ID, stringArg(args, "cursor"), intArg(args, "limit", 50))
+		items, cursor, err := s.store.ResourceCommentsPage(ctx, data.Workspace.URLKey, document.ID, stringArg(args, "cursor"), listPageSize(nil, intArg(args, "limit", 50)))
 		if err != nil {
 			return nil, err
 		}
@@ -1813,7 +1836,7 @@ func paginate[T any](items []T, args map[string]any) map[string]any {
 		start = len(items)
 	}
 	limit := intArg(args, "limit", 50)
-	limit = min(max(limit, 1), 250)
+	limit = listPageSize(nil, max(limit, 1))
 	end := min(start+limit, len(items))
 	next := ""
 	if end < len(items) {

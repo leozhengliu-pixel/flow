@@ -1576,7 +1576,7 @@
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
           "200": {
-            "description": "Without a cursor, all active chats in stored order. Cursor pages return up to 200 chats, newest first. Short chats stay complete. Large or offloaded chats omit messages and feedback and set messagesOmitted.",
+            "description": "Without a cursor, all active chats in stored order. Cursor pages return up to 100 chats, newest first. Short chats stay complete. Large or offloaded chats omit messages and feedback and set messagesOmitted.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9853,7 +9853,7 @@
         ],
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Use limit (default 50) and pass nextCursor as cursor. Browser sessions receive up to 200 rows per page. Other callers receive up to 100.",
             "content": {
               "application/json": {
                 "schema": {}
@@ -10530,7 +10530,7 @@
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Up to 500 domain events per aggregate, oldest first (default 100). Pass X-Next-Cursor as cursor to continue.",
             "content": {
               "application/json": {
                 "schema": {}
@@ -12646,7 +12646,7 @@
         ],
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Use limit (default 50) and pass nextCursor as cursor. Browser sessions receive up to 200 rows per page. Other callers receive up to 100.",
             "content": {
               "application/json": {
                 "schema": {}
@@ -15775,7 +15775,7 @@
     },
     "/api/issue-records": {
       "get": {
-        "description": "Without connection arguments, the response is {items, hasMore, nextCursor, total}. Page forward with `limit` (1-500, default 100) and `cursor`. Passing `first`, `last`, `after`, `before`, `orderBy` or `connection=1` returns a connection. Set the page size with `first` or `last` (1-100, default 50). Use pageInfo.endCursor with `first` and `after` to page forward, or pageInfo.startCursor with `last` and `before` to page backward. `last` alone returns the final page. Connections default to createdAt, newest first. Cursors are bound to the original filter and ordering.",
+        "description": "Without connection arguments, the response is {items, hasMore, nextCursor, total}. Page forward with `limit` and `cursor`. The default is 100. Browser sessions can receive up to 500 items per page. Other callers receive at most 100. Passing `first`, `last`, `after`, `before`, `orderBy` or `connection=1` returns a connection. Set the page size with `first` or `last` (1-100, default 50). Use pageInfo.endCursor with `first` and `after` to page forward, or pageInfo.startCursor with `last` and `before` to page backward. `last` alone returns the final page. Connections default to createdAt, newest first. Cursors are bound to the original filter and ordering.",
         "operationId": "get_issue_records",
         "parameters": [
           {
@@ -15840,7 +15840,7 @@
             "name": "filter"
           },
           {
-            "description": "Legacy page size (1-500, default 100), or an alias of first in connection form (1-100).",
+            "description": "Legacy page size (default 100, maximum 100 for credentials or 500 for browser sessions). Alias of first in connection form (1-100).",
             "in": "query",
             "name": "limit",
             "schema": {
@@ -17186,7 +17186,7 @@
         ],
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Array of visible issues from the first 500 related IDs. No continuation.",
             "content": {
               "application/json": {
                 "schema": {}
@@ -17882,7 +17882,7 @@
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Up to 20,000 matching IDs. The default limit is 5,000 and applies also to limits outside 1-20,000. Check truncated for more matches. There is no cursor.",
             "content": {
               "application/json": {
                 "schema": {}
@@ -21194,7 +21194,7 @@
         ],
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Array of up to 1,000 events in sequence order. Pass the last seq as after for later events. There is no continuation flag.",
             "content": {
               "application/json": {
                 "schema": {}
@@ -22048,7 +22048,7 @@
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
           "200": {
-            "description": "Notification page.",
+            "description": "Use limit (default 100) and pass nextCursor as cursor. Browser sessions receive up to 500 notifications per page. Other callers receive up to 100.",
             "content": {
               "application/json": {
                 "schema": {
@@ -25963,7 +25963,7 @@
         ],
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Use limit (default 50) and pass nextCursor as cursor. Browser sessions receive up to 200 rows per page. Other callers receive up to 100.",
             "content": {
               "application/json": {
                 "schema": {}
@@ -26422,7 +26422,7 @@
             }
           },
           {
-            "description": "Maximum samples per series. Default and maximum 256.",
+            "description": "Requested samples per series (1-256). Defaults to 100 and returns at most 100. Follow before for earlier samples.",
             "in": "query",
             "name": "limit",
             "schema": {
@@ -35014,7 +35014,7 @@
     },
     "/api/workspace/audit-log": {
       "get": {
-        "description": "Admins. Filters: type (resourceType.action or action), actorId (the user, or the API key, OAuth client or SCIM token that acted), actorEmail, resourceType, resourceId, ip, since, until, or a filter object. Connection with pagination arguments; format=csv downloads the matching entries as CSV; otherwise an array of the newest 1,000 matching entries.",
+        "description": "Admins. Filters: type (resourceType.action or action), actorId (the user, or the API key, OAuth client or SCIM token that acted), actorEmail, resourceType, resourceId, ip, since, until, or a filter object. Pagination arguments select a connection of up to 100 entries. Otherwise format=csv downloads matching entries as CSV. The plain array returns up to 1,000 of the newest matching entries without a cursor.",
         "operationId": "get_workspace_audit_log",
         "parameters": [
           {
@@ -54700,7 +54700,7 @@
       "first": {
         "name": "first",
         "in": "query",
-        "description": "Page size counting forward from `after` (1-250, default 50). Alias: limit.",
+        "description": "Requested rows after `after` (1-250, default 50). Returns at most 100. Alias: limit.",
         "schema": {
           "type": "integer",
           "minimum": 1,
@@ -54719,7 +54719,7 @@
       "last": {
         "name": "last",
         "in": "query",
-        "description": "Page size counting backward from `before` (1-250).",
+        "description": "Requested rows before `before` (1-250). Returns at most 100.",
         "schema": {
           "type": "integer",
           "minimum": 1,

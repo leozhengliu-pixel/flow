@@ -514,3 +514,18 @@ func TestSupportedLanguagesMatchWebLocales(t *testing.T) {
 		t.Fatalf("web locales %v, SupportedLanguages %v", web, SupportedLanguages)
 	}
 }
+
+func TestListReadLimitsFile(t *testing.T) {
+	file := mustParse(t, "server:\n  listReads: {windowSeconds: 45, signal: 51, refusal: 101, refuse: false}\n")
+	before := fileSettings()
+	t.Cleanup(func() { useFileSettings(before) })
+	useFileSettings(file.Settings)
+	if got := ListReads(); got.Signal != 51 || got.Refusal != 101 || got.WindowSeconds != 45 || !got.SignalOnly || len(file.Env) != 0 {
+		t.Fatalf("limits = %+v, environment settings = %d", got, len(file.Env))
+	}
+	for _, invalid := range []string{"windowSeconds: 0", "windowSeconds: 86401", "signal: -1", "refusal: 0", "refuse: 1", "signal: 101, refusal: 100", "signal: 4200000"} {
+		if _, err := parse(t, "server:\n  listReads: {"+invalid+"}\n"); err == nil {
+			t.Errorf("accepted %s", invalid)
+		}
+	}
+}

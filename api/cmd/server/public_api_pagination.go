@@ -11,6 +11,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -24,8 +25,35 @@ import (
 
 const (
 	defaultPageSize = 50
-	maxPageSize     = 250
+	maxPageSize     = publicapi.MaxIssuePageSize
+	// Preserve the input range and complexity pricing of existing clients.
+	maxRequestedPageSize = 250
 )
+
+// listPageSize bounds the result before choosing the continuation cursor.
+// Some older routes reset out-of-range sizes to a smaller default.
+// Internal tools pass nil. Browser windows use the authenticated session.
+func listPageSize(r *http.Request, requested int, fallback ...int) int {
+	if len(fallback) != 0 && (requested < 1 || requested > maxPageSize) {
+		return min(fallback[0], maxPageSize)
+	}
+	if r != nil && requested > maxPageSize {
+		if r.URL.Path == "/api/events" {
+			return min(requested, 500)
+		}
+		credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+		if credential.sessionToken != "" && credential.apiKey == nil && r.Context().Value(apiKeyContextKey{}) == nil {
+			if r.URL.Path == "/api/notifications" || r.URL.Path == "/api/issue-records" && !connectionRequested(r) {
+				return min(requested, 500)
+			}
+			switch r.Pattern {
+			case "GET /api/projects/{id}/history", "GET /api/initiatives/{id}/history", "GET /api/documents/{id}/history":
+				return min(requested, 200)
+			}
+		}
+	}
+	return min(requested, maxPageSize)
+}
 
 var errPageArgs = errors.New("invalid pagination arguments")
 
@@ -122,10 +150,10 @@ func parsePageArgs(r *http.Request, orderings ...string) (pageArgs, error) {
 				continue
 			}
 			value, err := strconv.Atoi(raw)
-			if err != nil || value < 1 || value > maxPageSize {
-				return 0, true, fmt.Errorf("%w: %s must be between 1 and %d", errPageArgs, name, maxPageSize)
+			if err != nil || value < 1 || value > maxRequestedPageSize {
+				return 0, true, fmt.Errorf("%w: %s must be between 1 and %d", errPageArgs, name, maxRequestedPageSize)
 			}
-			return value, true, nil
+			return listPageSize(r, value), true, nil
 		}
 		return 0, false, nil
 	}
@@ -250,24 +278,22 @@ func (k pageKey) afterOccurrence(previous pageKey) pageKey {
 func paginateConnection[T any](items []T, key func(T) pageKey, args pageArgs) connection[T] {
 	sorted := slices.Clone(items)
 	slices.SortStableFunc(sorted, func(left, right T) int { return comparePageKeys(key(left), key(right)) })
+	// The stable sort keeps equal keys in source order. Number only the
+	// positions needed for the search and the two returned cursors.
+	keyAt := func(i int) pageKey {
+		k := key(sorted[i])
+		first := sort.Search(i, func(j int) bool { return comparePageKeyValues(key(sorted[j]), k) >= 0 })
+		k.Occurrence = i - first + 1
+		return k
+	}
 	start, end := 0, len(sorted)
 	if args.After != nil {
 		cursor := args.After.afterKey()
-		start, _ = slices.BinarySearchFunc(sorted, cursor, func(item T, target pageKey) int {
-			if comparePageKeys(key(item), target) <= 0 {
-				return -1
-			}
-			return 1
-		})
+		start = sort.Search(end, func(i int) bool { return comparePageKeys(keyAt(i), cursor) > 0 })
 	}
 	if args.Before != nil {
 		cursor := args.Before.key()
-		end, _ = slices.BinarySearchFunc(sorted, cursor, func(item T, target pageKey) int {
-			if comparePageKeys(key(item), target) < 0 {
-				return -1
-			}
-			return 1
-		})
+		end = sort.Search(end, func(i int) bool { return comparePageKeys(keyAt(i), cursor) >= 0 })
 		end = max(end, start)
 	}
 	// Nodes occupy sorted[from:to]; page info reports whether anything exists
@@ -283,8 +309,8 @@ func paginateConnection[T any](items []T, key func(T) pageKey, args pageArgs) co
 		result.Nodes = []T{}
 	}
 	if len(result.Nodes) > 0 {
-		startCursor := args.cursor(key(result.Nodes[0]))
-		endCursor := args.cursor(key(result.Nodes[len(result.Nodes)-1]))
+		startCursor := args.cursor(keyAt(from))
+		endCursor := args.cursor(keyAt(to - 1))
 		result.PageInfo.StartCursor, result.PageInfo.EndCursor = &startCursor, &endCursor
 	}
 	return result

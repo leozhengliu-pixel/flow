@@ -3,7 +3,7 @@ import { Connection, FlowClient } from '../src/index.js'
 import { API_URL, json, mockFetch } from './helpers.js'
 
 /** A server with `total` teams, newest first, honouring first/after/last/before like Flow's connections. */
-function teamServer(total: number) {
+function teamServer(total: number, cap = Infinity) {
   const all = Array.from({ length: total }, (_, index) => ({ id: `team_${total - index}`, key: `T${total - index}`, name: `Team ${total - index}`, color: '#fff' }))
   return mockFetch(request => {
     const first = request.query.get('first')
@@ -16,10 +16,10 @@ function teamServer(total: number) {
     if (before) end = Number(before.replace('c', ''))
     let slice: number[]
     if (last) {
-      const from = Math.max(start, end - Number(last))
+      const from = Math.max(start, end - Math.min(cap, Number(last)))
       slice = Array.from({ length: end - from }, (_, i) => from + i)
     } else {
-      const to = Math.min(end, start + Number(first ?? 50))
+      const to = Math.min(end, start + Math.min(cap, Number(first ?? 50)))
       slice = Array.from({ length: to - start }, (_, i) => start + i)
     }
     const lo = slice[0] ?? start
@@ -36,6 +36,19 @@ function flowFor(mock: ReturnType<typeof mockFetch>) {
 }
 
 describe('connections', () => {
+  it('follows both cursors when the server returns fewer rows than requested', async () => {
+    const mock = teamServer(251, 100)
+    const client = flowFor(mock)
+    const forward = await (await client.teams({ first: 250 })).all()
+    expect(forward).toHaveLength(251)
+    expect(mock.calls.map(call => call.query.get('after'))).toEqual([null, 'c99', 'c199'])
+    const backward = await client.teams({ last: 250 })
+    await backward.fetchPrevious()
+    await backward.fetchPrevious()
+    expect(backward.nodes).toEqual(forward)
+    expect(backward.pageInfo.hasPreviousPage).toBe(false)
+  })
+
   it('exposes nodes and pageInfo', async () => {
     const mock = teamServer(5)
     const teams = await flowFor(mock).teams({ first: 2 })
@@ -218,4 +231,11 @@ describe('issues (connection API)', () => {
     expect(mock.calls[0].query.get('last')).toBe('50')
     expect(mock.calls[0].query.get('first')).toBeNull()
   })
+})
+
+it('walks every earlier page explicitly from last while all only reads forward', async () => {
+  const backward = await flowFor(teamServer(201, 100)).teams({ last: 250 })
+  expect(await backward.all()).toHaveLength(100)
+  while (backward.pageInfo.hasPreviousPage) await backward.fetchPrevious()
+  expect(backward.nodes).toHaveLength(201)
 })

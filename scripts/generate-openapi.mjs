@@ -135,7 +135,7 @@ paths['/api/documents/{id}/checkpoint'].patch.responses = {
 // These controls remain internal. Describe the fields clients use to select and confirm changes.
 const history = paths['/api/agent/sessions'].get
 history.parameters = [{ name: 'cursor', in: 'query', allowEmptyValue: true, description: 'Start with an empty cursor. Follow nextCursor until empty. Omit cursor for all active chats as an array in stored order with inline messages.', schema: { type: 'string' } }]
-history.responses = { 200: { description: 'Without a cursor, all active chats in stored order. Cursor pages return up to 200 chats, newest first. Short chats stay complete. Large or offloaded chats omit messages and feedback and set messagesOmitted.', content: jsonBody({ oneOf: [{ type: 'array', items: { type: 'object' } }, { type: 'object', properties: { items: { type: 'array', items: { type: 'object' } }, nextCursor: { type: 'string' } }, required: ['items', 'nextCursor'] }] }) }, 503: unavailable, default: errorResponse }
+history.responses = { 200: { description: 'Without a cursor, all active chats in stored order. Cursor pages return up to 100 chats, newest first. Short chats stay complete. Large or offloaded chats omit messages and feedback and set messagesOmitted.', content: jsonBody({ oneOf: [{ type: 'array', items: { type: 'object' } }, { type: 'object', properties: { items: { type: 'array', items: { type: 'object' } }, nextCursor: { type: 'string' } }, required: ['items', 'nextCursor'] }] }) }, 503: unavailable, default: errorResponse }
 const chat = '/api/agent/sessions/{id}'
 const stop = paths[chat + '/stop'].post
 stop.parameters.push({ name: 'messageId', in: 'query', description: 'Stop only this assistant reply. Omit to stop the running reply in this chat.', schema: { type: 'string' } })
@@ -180,8 +180,15 @@ paths['/api/workflow-runs/{runId}/retry'].post.responses = {
   409: restError('This run or a retry for the same occurrence already succeeded.'),
   503: unavailable, default: errorResponse,
 }
+for (const resource of ['projects', 'initiatives', 'documents']) {
+  paths[`/api/${resource}/{id}/history`].get.responses['2XX'].description = 'Use limit (default 50) and pass nextCursor as cursor. Browser sessions receive up to 200 rows per page. Other callers receive up to 100.'
+}
+paths['/api/issue-records/{id}/related'].get.responses['2XX'].description = 'Array of visible issues from the first 500 related IDs. No continuation.'
+paths['/api/issue-records/search-ids'].get.responses['2XX'].description = 'Up to 20,000 matching IDs. The default limit is 5,000 and applies also to limits outside 1-20,000. Check truncated for more matches. There is no cursor.'
+paths['/api/loops/{id}/runs/{runId}/events'].get.responses['2XX'].description = 'Array of up to 1,000 events in sequence order. Pass the last seq as after for later events. There is no continuation flag.'
+paths['/api/events'].get.responses['2XX'].description = 'Up to 500 domain events per aggregate, oldest first (default 100). Pass X-Next-Cursor as cursor to continue.'
 paths['/api/notifications'].get.responses = {
-  200: { description: 'Notification page.', ...objectBody({
+  200: { description: 'Use limit (default 100) and pass nextCursor as cursor. Browser sessions receive up to 500 notifications per page. Other callers receive up to 100.', ...objectBody({
     notifications: { type: 'array', items: { type: 'object', properties: {
       scheduleArchive: { type: 'boolean', description: 'True for a project update reminder archived by a schedule change. Returning to the previous schedule can restore it.' },
     } } },
@@ -340,9 +347,9 @@ const document = {
     parameters: {
       runAttempt: { name: 'Flow-Run-Attempt', in: 'header', description: 'Send the attempts value from the current worker claim. Earlier workers may omit it.', schema: { type: 'integer', minimum: 1 } },
       idempotencyKey: { name: 'Idempotency-Key', in: 'header', description: 'Use one unique key of up to 160 bytes per create submission. A 503 with Retry-After can mean the original request is still running or its result is temporarily unavailable. Wait and retry with the same key. Public create receipts are retained for 24 hours.', schema: { type: 'string', minLength: 1, maxLength: 160 } },
-      first: { name: 'first', in: 'query', description: 'Page size counting forward from `after` (1-250, default 50). Alias: limit.', schema: { type: 'integer', minimum: 1, maximum: 250, default: 50 } },
+      first: { name: 'first', in: 'query', description: 'Requested rows after `after` (1-250, default 50). Returns at most 100. Alias: limit.', schema: { type: 'integer', minimum: 1, maximum: 250, default: 50 } },
       after: { name: 'after', in: 'query', description: 'Return nodes after this cursor (pageInfo.endCursor). Alias: cursor.', schema: { type: 'string' } },
-      last: { name: 'last', in: 'query', description: 'Page size counting backward from `before` (1-250).', schema: { type: 'integer', minimum: 1, maximum: 250 } },
+      last: { name: 'last', in: 'query', description: 'Requested rows before `before` (1-250). Returns at most 100.', schema: { type: 'integer', minimum: 1, maximum: 250 } },
       before: { name: 'before', in: 'query', description: 'Return nodes before this cursor (pageInfo.startCursor).', schema: { type: 'string' } },
       connection: { name: 'connection', in: 'query', description: 'Set to `1` to get the connection form with default paging. Routes that predate connections answer with their original array or page unless first, last, after, before, orderBy or connection=1 is given.', schema: { type: 'string', enum: ['1', 'true'] } },
       includeArchived: { name: 'includeArchived', in: 'query', description: 'Include archived resources.', schema: { type: 'boolean', default: false } },

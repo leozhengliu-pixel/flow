@@ -245,6 +245,15 @@
                     }
                   }
                 },
+                "listReads": {
+                  "type": "object", "additionalProperties": false,
+                  "properties": {
+                    "windowSeconds": {"type": "integer", "minimum": 1, "maximum": 86400},
+                    "signal": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+                    "refusal": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+                    "refuse": {"type": "boolean"}
+                  }
+                },
                 "projects": {
                   "type": "object",
                   "properties": {

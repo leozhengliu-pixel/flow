@@ -438,7 +438,7 @@ func (s *server) listCodingSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
-	filter := coding.SessionFilter{IssueID: query.Get("issueId"), CreatorID: query.Get("creatorId"), Source: query.Get("source"), Limit: 100}
+	filter := coding.SessionFilter{IssueID: query.Get("issueId"), CreatorID: query.Get("creatorId"), Source: query.Get("source"), Limit: maxPageSize}
 	if state := query.Get("state"); state != "" {
 		filter.States = []domain.CodingSessionState{domain.CodingSessionState(state)}
 	}

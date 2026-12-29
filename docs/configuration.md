@@ -1713,6 +1713,27 @@ text. Set `FLOW_CONNECTOR_SECRET_KEY` before upgrading:
 Losing every key that encrypted a value makes it unreadable: integrations and
 accounts must be connected again and signing secrets rotated.
 
+## List page sizes
+
+Public REST connections return at most 100 rows. Most other pages also
+return at most 100, with smaller limits on some routes. Use the continuation
+even on a short page. The following GET requests keep larger ceilings.
+
+| Path under `/api/` | Browser session | API key or OAuth token | Reason |
+| --- | ---: | ---: | --- |
+| `issue-records` outside connection mode | 500 | 100 | Insights and scoped issue reads use batches of 500. |
+| `projects/{id}/history`, `initiatives/{id}/history`, `documents/{id}/history` including summary | 200 | 100 | Each panel reads one consistent history window. |
+| `notifications` | 500 | 100 | Inbox refreshes read up to 500 rows and the unread count together. |
+| `issue-records/{id}/related` | 500 | 500 | The array covers one set of related IDs and has no continuation. |
+| `workspace/audit-log` array | 1,000 | 1,000 | Settings reads the newest matching entries in sequence order within each timestamp. The array has no cursor. |
+| `loops/{id}/runs/{runId}/events` | 1,000 | 1,000 | The array has no continuation flag. Readers can supply the last sequence as `after`. |
+| `issue-records/search-ids` | 20,000 | 20,000 | One search returns IDs and `truncated` without a cursor. The default is 5,000. |
+| `events` | 500 | 500 | Domain event consumers use batches of 500 per aggregate. |
+
+These sizes apply only to authorized callers. See the
+[list inventory](list-pages.md) for input ranges and continuation fields.
+Page sizes are fixed in code. Changing an hourly budget leaves them unchanged.
+
 ## API rate limits
 
 Public API requests are rate limited per credential subject with leaky
@@ -1929,7 +1950,7 @@ Flow implements SCIM 2.0 (RFC 7643/7644) for user and group provisioning.
   scan at most 100,000 users (`tooMany` beyond that). Invalid filters return
   400 `invalidFilter`.
 - **Paging and projection:** `startIndex` (1-based) and `count` (default 100,
-  maximum 1000, `0` returns only `totalResults`) apply to Users and Groups.
+  maximum 100, `0` returns only `totalResults`) apply to Users and Groups.
   `attributes` and `excludedAttributes` (for example
   `excludedAttributes=members`) are honoured on reads and writes.
 - **PATCH:** `op` is case-insensitive (`Add`, `Replace`, `Remove`); `replace`

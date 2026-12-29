@@ -128,7 +128,7 @@ func (s *server) localStoreIssuePage(w http.ResponseWriter, r *http.Request) {
 		writeSyncError(w, store.ErrMetadataRecordQuery)
 		return
 	}
-	limit, err := syncPageNumber(q.Get("limit"), 50, 1, 100)
+	limit, err := syncPageNumber(q.Get("limit"), 50, 1, maxPageSize)
 	if err != nil || q.Get("kind") != localStoreIssueKind || q.Get("filter") != "" || q.Get("order") != "" {
 		writeSyncError(w, store.ErrMetadataRecordQuery)
 		return
