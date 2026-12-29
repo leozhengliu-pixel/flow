@@ -51,10 +51,11 @@ it('reads related issues through the response cursor', async () => {
 
 it('counts full Insights and list reads for ten cold tabs at 20,000 issues', async () => {
   const { readInsightPages } = await import('../components/issue-explorer/use-insight-source')
-  const { listIssueRecordGroups } = await import('./api')
+  const { listInsightCounts, listIssueRecordGroups } = await import('./api')
   const totals = new Map<number, number>()
   const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
     const { pathname, searchParams } = new URL(String(url), location.href)
+    if (searchParams.get('aggregate') === 'insightCountsV1') return Response.json({ kind: 'insightCountsV1', complete: false, fallback: 'pages' })
     if (pathname.endsWith('/groups')) return Response.json({ groups: [{ value: 'all', count: 20000 }] })
     const start = Number(searchParams.get('cursor'))
     const size = Number(searchParams.get('limit'))
@@ -64,6 +65,7 @@ it('counts full Insights and list reads for ten cold tabs at 20,000 issues', asy
   })
   for (let tab = 0; tab < 10; tab++) {
     const signal = new AbortController().signal
+    expect(await listInsightCounts({}, { slice: 'status', segment: 'none' }, signal, 'ws')).toMatchObject({ fallback: 'pages' })
     expect((await readInsightPages({}, signal, 'ws')).items).toHaveLength(20000)
     await listIssueRecordGroups({ groupBy: 'none' }, signal, 'ws')
     let cursor: string | undefined
@@ -76,5 +78,5 @@ it('counts full Insights and list reads for ten cold tabs at 20,000 issues', asy
     expect(count).toBe(20000)
   }
   expect(totals).toEqual(new Map([[500, 400], [100, 2000]]))
-  expect(send).toHaveBeenCalledTimes(2410)
+  expect(send).toHaveBeenCalledTimes(2420)
 })

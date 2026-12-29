@@ -134,7 +134,8 @@ func (s *server) authenticateSCIMRequest(w http.ResponseWriter, r *http.Request)
 		writeSCIMError(w, http.StatusForbidden, "", "SCIM provisioning is disabled")
 		return "", "", false
 	}
-	return workspaceKey, workspaceID, true
+	list := r.Pattern == "GET /scim/v2/{workspace}/Users" || r.Pattern == "GET /scim/v2/{workspace}/Groups"
+	return workspaceKey, workspaceID, !list || s.countList(w, r, workspaceKey, "scim", secret, readSCIMListParams(r).count)
 }
 
 // writeSCIMStoreError maps store errors to SCIM status codes and types.

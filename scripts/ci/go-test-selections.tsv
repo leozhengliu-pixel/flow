@@ -1213,6 +1213,8 @@ dialect	./cmd/server	TestListDraftsCursorPages
 dialect	./cmd/server	TestListPageBoundaries
 dialect	./cmd/server	TestListPageConnectionContinuation
 dialect	./cmd/server	TestListPageIssueCredentials
+dialect	./cmd/server	TestListReadServiceCredentials
+dialect	./cmd/server	TestListReadWorkspaceAudit
 dialect	./cmd/server	TestListReferenceReads
 dialect	./cmd/server	TestLiveEditAcknowledgedUpdates
 dialect	./cmd/server	TestLiveEditConcurrentDocumentPolicy
