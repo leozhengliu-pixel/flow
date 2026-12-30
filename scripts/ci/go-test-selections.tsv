@@ -5194,6 +5194,7 @@ dialect	./internal/store	TestSearchMetadataCacheTransientGap
 dialect	./internal/store	TestSearchPruneRechecksOrphans
 dialect	./internal/store	TestSearchPruneWhileMetadataLocked
 dialect	./internal/store	TestSearchStaleDocumentCap
+dialect	./internal/store	TestSearchTextWithSingleCharacters
 dialect	./internal/store	TestSearchViewerMissingMembership
 dialect	./internal/store	TestSelectedCallbackPersistsDeclaredFieldsAndResponse
 dialect	./internal/store	TestSelectedTestViewDefaultsViewerAndExactKeys

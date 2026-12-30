@@ -199,9 +199,9 @@ func (s *SQLiteStore) searchMetadataCollection(ctx context.Context, policy domai
 		matches := []string{}
 		var matchArgs []any
 		for _, term := range q.Terms {
-			selection, value := s.metadataTermSelection(term)
+			selection, values := s.metadataTermSelection(term)
 			matches = append(matches, selection)
-			matchArgs = append(matchArgs, q.Scope.Workspace, kind.field, value)
+			matchArgs = append(append(matchArgs, q.Scope.Workspace, kind.field), values...)
 		}
 		selection := strings.Join(matches, " UNION ")
 		switch s.dialect {
@@ -623,8 +623,8 @@ func (s *SQLiteStore) metadataSearchHits(ctx context.Context, workspace, term st
 	fieldIndex += " END"
 	args = append(args, workspace)
 	args = append(args, fieldsArgs...)
-	source, match, value := s.metadataTermMatch(term)
-	args = append(args, value, maxHits+1)
+	source, match, values := s.metadataTermMatch(term)
+	args = append(append(args, values...), maxHits+1)
 	rows, err := s.db.QueryContext(ctx, "SELECT "+fieldIndex+",s.record_key FROM "+source+" WHERE s.workspace_key=? AND "+clause+" AND "+match+" LIMIT ?", args...)
 	if err != nil {
 		return nil, err
@@ -646,29 +646,28 @@ func (s *SQLiteStore) metadataSearchHits(ctx context.Context, workspace, term st
 }
 
 // metadataTermSelection selects the record keys whose indexed text contains
-// term; its placeholders are workspace, field and the returned value.
-func (s *SQLiteStore) metadataTermSelection(term string) (string, string) {
-	source, match, value := s.metadataTermMatch(term)
-	return "SELECT s.record_key FROM " + source + " WHERE s.workspace_key=? AND s.field=? AND " + match, value
+// term; its placeholders are workspace, field and the returned values.
+func (s *SQLiteStore) metadataTermSelection(term string) (string, []any) {
+	source, match, values := s.metadataTermMatch(term)
+	return "SELECT s.record_key FROM " + source + " WHERE s.workspace_key=? AND s.field=? AND " + match, values
 }
 
-func (s *SQLiteStore) metadataTermMatch(term string) (source, match, value string) {
+func (s *SQLiteStore) metadataTermMatch(term string) (source, match string, values []any) {
 	source = "metadata_search_documents s"
-	value = "%" + escapeIssueLike(strings.ToLower(term)) + "%"
+	values = []any{issueTextPattern(term)}
 	match = "LOWER(s.content) LIKE ? ESCAPE '!'"
 	if s.dialect == "sqlite" && utf8.RuneCountInString(term) >= 3 {
-		value = "\"" + strings.ReplaceAll(term, "\"", "\"\"") + "\""
+		values = []any{sqliteIssuePhrase(term)}
 		source = "metadata_search_fts CROSS JOIN metadata_search_documents s ON metadata_search_fts.rowid=s.rowid"
 		match = "metadata_search_fts MATCH ?"
 	}
 	if s.dialect == "mysql" && utf8.RuneCountInString(term) >= 2 {
-		match = mysqlMetadataTermMatch
-		value = mysqlBooleanPhrase(term)
+		match, values = mysqlTextMatch(term)
 	}
 	if s.dialect == "postgres" {
 		match = s.postgresSearchMatch()
 	}
-	return source, match, value
+	return source, match, values
 }
 
 // SearchDocumentIDs returns the ids of documents whose indexed title and body
@@ -691,10 +690,10 @@ func (s *SQLiteStore) SearchDocumentIDs(ctx context.Context, workspace string, t
 		}
 		// The outer predicate checks the stamp once for all terms,
 		// including the MySQL LIKE fallback.
-		source, match, value := s.metadataTermMatch(term)
+		source, match, values := s.metadataTermMatch(term)
 		selection := "SELECT s.record_key FROM " + source + " WHERE s.workspace_key=? AND s.field=? AND " + match
 		matches = append(matches, "d.record_key IN ("+selection+")")
-		args = append(args, workspace, "documents", value)
+		args = append(append(args, workspace, "documents"), values...)
 	}
 	join := " OR "
 	if matchAll {

@@ -272,18 +272,19 @@ func issueTextPattern(term string) string {
 
 func (s *SQLiteStore) issueTextSelection(workspace, term string) (string, []any) {
 	match := "LOWER(s.content) LIKE ? ESCAPE '!'"
-	value := issueTextPattern(term)
+	values := []any{workspace, issueTextPattern(term)}
 	if s.dialect == "sqlite" && utf8.RuneCountInString(term) >= 3 {
 		return sqliteIssueTextSelection(workspace, sqliteIssuePhrase(term))
 	}
 	if s.dialect == "mysql" && utf8.RuneCountInString(term) >= 2 {
-		match = mysqlMetadataTermMatch
-		value = mysqlBooleanPhrase(term)
+		var found []any
+		match, found = mysqlTextMatch(term)
+		values = append([]any{workspace}, found...)
 	}
 	if s.dialect == "postgres" {
 		match = s.postgresSearchMatch()
 	}
-	return issueTextDocuments + match, []any{workspace, value}
+	return issueTextDocuments + match, values
 }
 
 func sqliteIssueTextSelection(workspace, match string) (string, []any) {
@@ -414,10 +415,8 @@ func (s *SQLiteStore) SearchIssueCandidateTerms(ctx context.Context, q IssueReco
 			case s.dialect == "mysql" && size >= 2:
 				// Give each phrase its own MATCH result cache. Filter required
 				// parts and LIKE hits before they enter the union.
-				phrase := mysqlBooleanPhrase(term)
-				hit := issueTextDocuments + mysqlMetadataTermMatch
-				values := []any{q.Workspace, phrase}
-				if strings.HasPrefix(phrase, "+") {
+				hit, values := s.issueTextSelection(q.Workspace, term)
+				if len(values) > 2 || strings.HasPrefix(values[1].(string), "+") || !strings.HasSuffix(hit, mysqlMetadataTermMatch) {
 					addSelection(hit, values)
 				} else {
 					filterUnion = true

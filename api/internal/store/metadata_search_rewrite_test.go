@@ -58,8 +58,8 @@ func metadataSearchRepair(t *testing.T, bounded bool) {
 	}
 	found := func(stage string) {
 		t.Helper()
-		selection, value := f.metadataTermSelection("Kestrel01")
-		rows, err := f.db.QueryContext(t.Context(), selection, workspace, "projects", value)
+		selection, values := f.metadataTermSelection("Kestrel01")
+		rows, err := f.db.QueryContext(t.Context(), selection, append([]any{workspace, "projects"}, values...)...)
 		if err != nil {
 			t.Fatal(err)
 		}
