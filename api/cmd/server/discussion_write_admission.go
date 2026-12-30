@@ -64,6 +64,15 @@ func discussionWriteGrant(s *server, r *http.Request, admitted *writeAdmission) 
 	data = store.ProjectIssuePolicy(data)
 	data.Issues = issues
 	admitted.granted = data
+	if len(parts) == 5 && r.Method == http.MethodDelete {
+		// Refuse before selecting subscriptions. The write still checks
+		// moderation using the locked membership and comment.
+		if author == "" {
+			admitted.commentDeleteErr = errNotFound
+		} else if !canModerateComment(&data, domain.Comment{User: domain.User{ID: author}}) {
+			admitted.commentDeleteErr = store.ErrAuthForbidden
+		}
+	}
 	return s.discussionWriteAllowed(data, r.Method, parts[3:], author), nil
 }
 
@@ -83,7 +92,9 @@ func (s *server) discussionWriteAllowed(data domain.Bootstrap, method string, ro
 		return canCommentIssue(data, issue, rank)
 	}
 	if author == "" {
-		return false
+		// Only a visible issue can answer a repeated deletion. The route
+		// returns the missing result after live session and epoch validation.
+		return method == http.MethodDelete && len(route) == 2
 	}
 	return method == http.MethodPut || rank >= issuePermissionRank("editor") || author == data.Viewer.ID
 }
@@ -91,10 +102,11 @@ func (s *server) discussionWriteAllowed(data domain.Bootstrap, method string, ro
 type discussionAttemptKey struct{}
 
 type discussionAttempt struct {
-	admitted *writeAdmission
-	previous bool
-	plain    bool
-	fallback bool
+	admitted     *writeAdmission
+	previous     bool
+	plain        bool
+	buildSummary bool
+	fallback     bool
 }
 
 // discussionRoute runs handler on the admission of a SQL snapshot. Every other
@@ -104,6 +116,10 @@ func (s *server) discussionRoute(ordinary, handler http.HandlerFunc) http.Handle
 		admitted := writeAdmissionFrom(r.Context())
 		if admitted == nil || admitted.rule != discussionWriteRule {
 			ordinary(w, r)
+			return
+		}
+		if admitted.commentDeleteErr != nil {
+			respondMutation(w, admitted.commentDeleteErr, http.StatusOK, nil)
 			return
 		}
 		attempt := &discussionAttempt{admitted: admitted, previous: !isIssueRecordsRequest(r)}
@@ -128,6 +144,7 @@ func discussionContext(r *http.Request, commentID, text string, body map[string]
 	}
 	return store.WithDiscussionWrite(r.Context(), store.DiscussionWrite{
 		IssueID: attempt.admitted.target, CommentID: commentID, Text: text, BodyData: body, PlainEdit: attempt.plain,
+		MentionsOnly: r.Method == http.MethodPatch, BuildSummary: attempt.buildSummary,
 		Session: attempt.admitted.session, PreviousValues: attempt.previous && commentID == "",
 	})
 }

@@ -482,6 +482,20 @@ func (s *server) issueRecordAlias(handler http.HandlerFunc) http.HandlerFunc {
 		var commentID string
 		if strings.Contains(r.URL.Path, "/comments") {
 			commentID = r.PathValue("commentId")
+			if s.store.BoundedMetadataEnabled() && len(parts) == 5 && parts[3] == "comments" && r.Method == http.MethodDelete {
+				// Use the already authorized target before taking subscription
+				// locks. deleteComment checks the stored author and role again.
+				comments := data.Comments[r.PathValue("id")]
+				index := slices.IndexFunc(comments, func(c domain.Comment) bool { return c.ID == commentID })
+				if index < 0 {
+					respondMutation(w, errNotFound, http.StatusOK, nil)
+					return
+				}
+				if !s.authDisabled && !canModerateComment(&data, comments[index]) {
+					respondMutation(w, store.ErrAuthForbidden, http.StatusOK, nil)
+					return
+				}
+			}
 			if r.Method == http.MethodPost && len(parts) == 4 && parts[3] == "comments" {
 				var input domain.CommentCreateInput
 				if !peekRequestJSON(r, &input) {

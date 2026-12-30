@@ -208,7 +208,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"workflow_run_read.go":  "b63e4ca5450f948cd425b7b4b4580d6e697b8acb93e868874427f7be786012e6",
 		"workflow_run_write.go": "ab98b8f5f9143465d5af5edc4692a15329546711ff0191bdd4ac161a3e1ec990",
 		// Comment recovery clears the request snapshot before checking the event ID.
-		"bounded_discussion_write.go": "a57b7b90735ecb60cd10dad02faed30e107027c0f33e817e4df2d16be8e6f0f5",
+		"bounded_discussion_write.go": "f1e5867a0102ea0fdf1b085454b91ec143c03f462e17939935f5e80773448ddc",
 		// Only a size comparison survives the scoped workflow read.
 		"workflow_state_deletion.go": "37e824b8e6ed56836e3b28e8b4216cf38f4f904d593c6b50ef699f84abbc1c58",
 		"issue_records.go":           "84eb27f34d46fc7ce932df203077e038ed20c3acab89b86aaf6c353dba822a15",
@@ -261,7 +261,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/dashboards_content_search.go": "f48bcc9e159d0260c553d5874e8520dc6a1e0b5722f5d1cf7fc85d8092261c8d",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "3387126517ea1a7a1338ee9294c16425c42a3b2c79393ac456b0caa5e22957a7",
+		"../../cmd/server/main.go":               "147279932a5e1d4c536ac7bc25f3cb4420490156dd088b15b35c54df2bcabfd1",
 		"../../cmd/server/notification_state.go": "f9009ca986253e3c1b8f984e3a67e17b8248ed62f47b2c177b9bc1f6953931f1",
 		"../../cmd/server/personal_data.go":      "5868814afd22a92d4a1567497e535f977d2b4decefd1ce3bb47151ebba0bfef8",
 		"../../cmd/server/cold_dispatch.go":      "0dd8285cd2e6a6300bda4b04764eb4e18c98158d8caf8fa1db2b5856f42f77d8",

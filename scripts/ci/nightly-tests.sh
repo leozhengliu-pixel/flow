@@ -13,6 +13,8 @@ list=$(dirname "$0")/nightly-tests.tsv
 names=
 while IFS= read -r path; do
   case "$path" in
+    # A line per test, which every change with a new test adds to.
+    scripts/ci/go-test-selections.tsv) continue ;;
     .github/* | scripts/ci/* | api/go.mod | api/go.sum)
       echo
       exit 0

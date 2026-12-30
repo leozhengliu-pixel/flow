@@ -46,6 +46,11 @@ packaging=false
 
 while IFS= read -r path; do
   case "$path" in
+    # Lists the Go tests of each suite, so it goes with the API jobs.
+    scripts/ci/go-test-selections.tsv)
+      api=true
+      dialect=true
+      ;;
     .github/*|scripts/ci/*|scripts/check-go-coverage.sh|Dockerfile*|.dockerignore)
       all=true
       ;;

@@ -93,11 +93,11 @@ on shard partitioning.
 
 | Changed paths | Jobs selected |
 | --- | --- |
-| `api/**` including `api/go.mod` and `api/go.sum` | API, SQLite race/plain shards as applicable, PostgreSQL, MySQL, browser, and infrastructure |
+| `api/**` including `api/go.mod` and `api/go.sum`, `scripts/ci/go-test-selections.tsv` | API, SQLite race/plain shards as applicable, PostgreSQL, MySQL, browser, and infrastructure |
 | `web/**`, `scripts/generate-openapi.mjs`, `docs/openapi.json` | Web, SDK, and browser |
 | `sdk/typescript/**` | SDK |
 | `deploy/**`, `sandbox-runner/**` | Helm and sandbox |
-| `.github/**`, `scripts/ci/**`, coverage scripts, Dockerfiles, or unknown root paths | Complete graph |
+| `.github/**`, `scripts/ci/**` except `go-test-selections.tsv`, coverage scripts, Dockerfiles, or unknown root paths | Complete graph |
 | `docs/**`, Markdown-only paths | No application jobs |
 
 A push to `main` with exactly the files its merged pull request passed with

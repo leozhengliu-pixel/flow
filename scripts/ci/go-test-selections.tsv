@@ -538,6 +538,7 @@ dialect	./cmd/server	TestCommentActionReadAllocations
 dialect	./cmd/server	TestCommentActionReadOutcomes
 dialect	./cmd/server	TestCommentActionReadRoutesDifferential
 dialect	./cmd/server	TestCommentActionsDuringPeerLag
+dialect	./cmd/server	TestCommentDeletionOwnAndForeign
 dialect	./cmd/server	TestCommentDoesNotWaitForEventReceivers
 dialect	./cmd/server	TestCommentFallbackEpochRetry
 dialect	./cmd/server	TestCommentProposalAdmitsPromptBeforeClaim
@@ -3050,9 +3051,11 @@ dialect	./internal/store	TestCommentActionsOutputOwner
 dialect	./internal/store	TestCommentActionsPinnedLifetimeAndConcurrent
 dialect	./internal/store	TestCommentActionsShapesAndDuplicates
 dialect	./internal/store	TestCommentActionsWarmReload
+dialect	./internal/store	TestCommentDeletionReads
 dialect	./internal/store	TestCommentJournalRange
 dialect	./internal/store	TestCommentPolicyLock
 dialect	./internal/store	TestCommentSubscriptionLocksInKeyOrder
+dialect	./internal/store	TestCommentWriteAudience
 dialect	./internal/store	TestCommitConflictRetried
 dialect	./internal/store	TestCommitConstraintIsKnownFailure
 dialect	./internal/store	TestCommitDeadlineStaysAmbiguous

@@ -68,9 +68,8 @@ func (s *SQLiteStore) persistDiscussionMetadata(ctx context.Context, tx *sqlTx, 
 	if slices.Contains(inlineFields, "threadSubscriptions") && !slices.Contains(scope.Fields, "threadSubscriptions") {
 		ids, _ := ctx.Value(issueRecordMutationContext{}).([]string)
 		if len(ids) == 1 && ids[0] != "" {
-			// The discussion reader selected every native occurrence for
-			// this issue and retained their ordinals. Reuse that exact
-			// closure instead of turning duplicate IDs into point rows.
+			// Use the selected thread positions for a scoped callback.
+			// Issue-wide callbacks recover positions from the issue ID.
 			for _, field := range changedMetadataFields(before, next) {
 				if field.name != "threadSubscriptions" {
 					return nil, ErrBoundedMetadataCoverage
