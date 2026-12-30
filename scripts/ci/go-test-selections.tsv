@@ -279,7 +279,6 @@ dialect	./cmd/server	TestAuthorizationIngressBoundaries
 dialect	./cmd/server	TestAuthorizedApplicationDeliveriesFollowTheirPeople
 dialect	./cmd/server	TestAuthorizedApplicationWebhooksFollowTheirPeople
 dialect	./cmd/server	TestAutomationsPassOverPeopleWithoutAccess
-dialect	./cmd/server	TestBackgroundColdContext
 dialect	./cmd/server	TestBackgroundOutputScope
 dialect	./cmd/server	TestBackgroundRepairBackoff
 dialect	./cmd/server	TestBackgroundRepairDefaultSave
@@ -930,7 +929,6 @@ dialect	./cmd/server	TestHistoryAuthorizationOutcomes
 dialect	./cmd/server	TestHistorySummaryBehindPeer
 dialect	./cmd/server	TestHotAuthorizationClosureGolden
 dialect	./cmd/server	TestHotCollectionAuthorization
-dialect	./cmd/server	TestHotEntriesReachNoLegacyView
 dialect	./cmd/server	TestIconUploadDifferential
 dialect	./cmd/server	TestIdlePresenceRetirement
 dialect	./cmd/server	TestIdleStreamEndsWithItsCredential
@@ -1335,7 +1333,6 @@ dialect	./cmd/server	TestLoopStartDrain
 dialect	./cmd/server	TestLoopStartStampWait
 dialect	./cmd/server	TestLoopTeamKeyDispatchDifferential
 dialect	./cmd/server	TestLoopTemplatesDuringPeerLag
-dialect	./cmd/server	TestLoopTextDifferential
 dialect	./cmd/server	TestLoopTextFailures
 dialect	./cmd/server	TestLoopTextScratchBound
 dialect	./cmd/server	TestLoopVersionsSourceHold
@@ -1903,7 +1900,6 @@ dialect	./cmd/server	TestScaleBHTTPSpoolCleanup
 dialect	./cmd/server	TestScaleBMeasureConcurrent10xBootstrap
 dialect	./cmd/server	TestScaleBPermissionDifferentialWithNoSpooling
 dialect	./cmd/server	TestScaleBProductionMiddlewareSignsWithoutSpool
-dialect	./cmd/server	TestScaleBSignedLargeHistoryEncodingIsBounded
 dialect	./cmd/server	TestScaleBSignedStringSourceDifferential
 dialect	./cmd/server	TestScaleBSigningKeepsNonJSONHeaders
 dialect	./cmd/server	TestScaleBSigningSurvivesSpoolFallback
@@ -2204,7 +2200,6 @@ dialect	./cmd/server	TestScaleSharedEncodingFailureIsNotAnInvisibleFrame
 dialect	./cmd/server	TestScaleSharedEpochKeepsPrincipalScopes
 dialect	./cmd/server	TestScaleSharedSSEFramesStayChargedThroughFlush
 dialect	./cmd/server	TestScaleSignedURLFileDifferential
-dialect	./cmd/server	TestScaleSigningBeyondLegacyBufferLimit
 dialect	./cmd/server	TestScaleSigningKeepsNonJSONStreaming
 dialect	./cmd/server	TestScaleSlowConnectionsLoad
 dialect	./cmd/server	TestScaleSourceFramesAreImmutableAndRevocationIsFresh
@@ -2485,7 +2480,6 @@ dialect	./cmd/server	TestTrashRestoreKeepsCurrentProject
 dialect	./cmd/server	TestTrashRestoreParentRelations
 dialect	./cmd/server	TestTrashWindowBudgetDuringPeerLag
 dialect	./cmd/server	TestTriageAccumulatedCandidateOrder
-dialect	./cmd/server	TestTriageCandidateIndexMatchesScan
 dialect	./cmd/server	TestTriageCandidatesForLongTitles
 dialect	./cmd/server	TestTriageInstalledViewerFullWrite
 dialect	./cmd/server	TestTriageLargeGenerationGolden
@@ -2825,7 +2819,6 @@ dialect	./internal/store	TestAggregateMapAmbiguity
 dialect	./internal/store	TestAggregateOverlayDifferential
 dialect	./internal/store	TestAggregatePublicationAdmission
 dialect	./internal/store	TestAggregatePublicationConcurrentOwnership
-dialect	./internal/store	TestAggregatePublicationDifferential
 dialect	./internal/store	TestAggregatePublicationPayloadShapesAndWinnerPrecedence
 dialect	./internal/store	TestAggregatePublicationQuotaCancellationAndIO
 dialect	./internal/store	TestAggregateRejectLargeUnrelatedID
@@ -3437,7 +3430,6 @@ dialect	./internal/store	TestIntegrationCanonicalReceiptConstructor
 dialect	./internal/store	TestIntegrationCatalogPages
 dialect	./internal/store	TestIntegrationClosedStreamGuards
 dialect	./internal/store	TestIntegrationDeliveryConflictRefreshMarksBehindOnPeerChange
-dialect	./internal/store	TestIntegrationEveryLargeString
 dialect	./internal/store	TestIntegrationInvalidBeforeTime
 dialect	./internal/store	TestIntegrationLoadedDefaultsAndIgnoredFields
 dialect	./internal/store	TestIntegrationNormalization
@@ -3604,7 +3596,6 @@ dialect	./internal/store	TestIssueFinalPointReads
 dialect	./internal/store	TestIssueFrameCompareAboveWorkspaceRootCap
 dialect	./internal/store	TestIssueFrameCompareDifferential
 dialect	./internal/store	TestIssueFrameCompareFailureAndRelease
-dialect	./internal/store	TestIssueFrameCompareLargeEditor
 dialect	./internal/store	TestIssueFrameScanCancellationIOAndChangedSize
 dialect	./internal/store	TestIssueFrameScanOracleAndPhysicalOrder
 dialect	./internal/store	TestIssueFrameScanSupportedEditorRow
@@ -4894,7 +4885,6 @@ dialect	./internal/store	TestScaleHotOAuthLogoWarmAndReloaded
 dialect	./internal/store	TestScaleHotPulseGroupBoundsAndInstalledGeneration
 dialect	./internal/store	TestScaleHotPulseGroupNativeOwnership
 dialect	./internal/store	TestScaleHotPulseGroupScheduleProjection
-dialect	./internal/store	TestScaleHotPulseGroupUpdateBodyScaling
 dialect	./internal/store	TestScaleHotPulseGroupWarmReload
 dialect	./internal/store	TestScaleHotPulseGroupWireTimestamps
 dialect	./internal/store	TestScaleHotReviewReferenceInstalled
@@ -5399,7 +5389,6 @@ dialect	./internal/store	TestTypedAttachmentCheckpointIdentity
 dialect	./internal/store	TestTypedAttachmentDifferential
 dialect	./internal/store	TestTypedAttachmentImportedIdentity
 dialect	./internal/store	TestTypedAttachmentJSONSemantics
-dialect	./internal/store	TestTypedResultExactEncodingPreflight
 dialect	./internal/store	TestTypedSyncRequestVisitor
 dialect	./internal/store	TestTypedWindowDecodeAdmission
 dialect	./internal/store	TestUnpublishedFirstLoad
@@ -5648,4 +5637,23 @@ mysql-capture	./internal/store	TestWorkspaceAuthorizationEpochScope
 race-alone	./cmd/server	TestIssueDeleteSelectionContentPeak
 race-alone	./cmd/server	TestLargeDocumentFullSaveWithoutCheckpoints
 race-alone	./cmd/server	TestTriageSuggestionListReorderBulkReloadedGolden
+race-nocover	./cmd/server	TestBackgroundColdContext
+race-nocover	./cmd/server	TestBackgroundColdWork
+race-nocover	./cmd/server	TestDefaultColdRouteTable
+race-nocover	./cmd/server	TestHotEntriesReachNoLegacyView
+race-nocover	./cmd/server	TestLoopTextDifferential
+race-nocover	./cmd/server	TestLoopTextHugeAndReusedChunks
+race-nocover	./cmd/server	TestScaleBSignedLargeHistoryEncodingIsBounded
+race-nocover	./cmd/server	TestScaleHugeHistoryEncodingIsBounded
+race-nocover	./cmd/server	TestScaleSigningBeyondLegacyBufferLimit
+race-nocover	./cmd/server	TestStoreWrapperHotBoundaries
+race-nocover	./cmd/server	TestTriageCandidateIndexMatchesScan
+race-nocover	./cmd/server	TestWriteChainHotBoundaries
+race-nocover	./internal/store	TestAggregatePublicationDifferential
+race-nocover	./internal/store	TestGenericJSONEquality
+race-nocover	./internal/store	TestGenericJSONStdlibTypesAndChildren
+race-nocover	./internal/store	TestIntegrationEveryLargeString
+race-nocover	./internal/store	TestIssueFrameCompareLargeEditor
 race-nocover	./internal/store	TestProjectProgressFullIssueWriteReadBudgetLargeWorkspace
+race-nocover	./internal/store	TestScaleHotPulseGroupUpdateBodyScaling
+race-nocover	./internal/store	TestTypedResultExactEncodingPreflight
