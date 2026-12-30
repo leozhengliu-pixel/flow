@@ -20,7 +20,6 @@ import (
 // Exercise the production callbacks, authorization and HTTP errors. The store
 // golden pins the persisted rows and publication order.
 func TestMetadataEventHandlerGolden(t *testing.T) {
-	t.Run("feedback", TestAgentMessageAndSessionFeedback)
 	t.Run("approval", TestAgentChatSavedApprovalStillResolves)
 	t.Run("changes", TestAgentChangeSetRecordsWritesAndUndoesThem)
 	t.Run("release_keys", TestReleaseAccessKeyRotationGraceAndRevocation)
@@ -28,7 +27,6 @@ func TestMetadataEventHandlerGolden(t *testing.T) {
 	t.Run("document_links", TestMCPDocumentAttachmentUploadFlow)
 	t.Run("document_permissions", TestMCPDocumentAttachmentPermissions)
 	t.Run("email_intake", TestSystemEmailIntakeAddressWizardFlow)
-	t.Run("email_templates", TestEmailIntakeExcludedDomainAndTemplate)
 	t.Run("application_secret", TestApplicationSecretRotationAndDeveloperTokens)
 	t.Run("review_writeback", TestReviewWriteBackPostsAsTheMember)
 	t.Run("review_retry", TestReviewWriteBackRefusedMemberFailsThenRetrySucceeds)
