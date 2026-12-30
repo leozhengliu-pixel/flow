@@ -16,7 +16,7 @@ func TestIssueRowMentionInputs(t *testing.T) {
 	in := issueRowInputs{tx: tx, workspace: ws, rows: map[RecordKey]metadataCacheRow{}}
 	in.store = f.SQLiteStore
 	defer in.close()
-	comment := discussionWriteInputs{small: &smallRecordAttempt{store: f.SQLiteStore, tx: tx, workspace: ws}}
+	comment := discussionWriteInputs{boundedDiscussionAttempt: &boundedDiscussionAttempt{}, small: &smallRecordAttempt{store: f.SQLiteStore, tx: tx, workspace: ws}}
 	id := "named-person"
 	check := func(t *testing.T, name, text string, want bool) {
 		t.Helper()
