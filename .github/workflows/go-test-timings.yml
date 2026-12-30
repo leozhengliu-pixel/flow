@@ -42,7 +42,7 @@ jobs:
             Co-Authored-By: Codex <noreply@openai.com>
           title: 'ci: refresh Go test timings'
           body: |
-            Refresh shard weights with the median of the latest three completed main CI timing artifacts.
+            Refresh shard weights with the median of the latest three nightly timing artifacts on main, using push artifacts if needed.
             Tests that did not finish keep their prior weights.
 
             Uses only GITHUB_TOKEN. Repository Actions settings must allow GitHub Actions to create pull requests.
