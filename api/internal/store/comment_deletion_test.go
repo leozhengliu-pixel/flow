@@ -141,6 +141,11 @@ func TestCommentWriteAudience(t *testing.T) {
 			edit := op.edit
 			op.edit = func(data *domain.Bootstrap, target domain.Issue) error {
 				got = nil
+				if i == 1 && op.event == "comment.updated" {
+					if _, loaded := data.NotificationPreferences[subscriber]; loaded || len(data.ThreadSubscriptions) != 0 {
+						t.Error("edit loaded subscriber inputs without a mention")
+					}
+				}
 				if op.event == "comment.reaction_toggled" {
 					if i == 1 && len(data.Comments[target.ID]) != 1 {
 						t.Error("reaction loaded other comments")

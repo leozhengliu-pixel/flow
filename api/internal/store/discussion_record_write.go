@@ -185,14 +185,20 @@ func (s *SQLiteStore) tryDiscussionWrite(ctx context.Context, workspace, eventTy
 		}
 		return former
 	}
-	if inputs.notifies() {
-		err = attempt.reserveCallback(ctx, *data, payload)
-	} else if err = attempt.reserveContent(ctx, *data, payload); err == nil {
-		// Keep the fixed callback allowance without reserving inbox rows
-		// for every subscriber of a discussion that sends no notices.
-		err = attempt.owner.reserve(ctx, 64<<10)
+	if err := attempt.reserveContent(ctx, *data, payload); err != nil {
+		return nil, err
 	}
-	if err != nil {
+	// Keep the fixed callback allowance for every write. Only mentions
+	// can create notices on edits, even when replies supply a summary.
+	var audience domain.Bootstrap
+	if inputs.notifies() {
+		audience = *data
+		if inputs.mentionsOnly() {
+			audience.Comments = nil
+			audience.Issues = []domain.Issue{{ID: write.IssueID}}
+		}
+	}
+	if err := attempt.reserveCallbackNotifications(ctx, audience, 1); err != nil {
 		return nil, err
 	}
 	before := domain.Bootstrap{Issues: data.Issues, Comments: data.Comments, ThreadSubscriptions: data.ThreadSubscriptions}
