@@ -595,7 +595,7 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 		err = read.documentProjectionWork(snapshot, stamp.workspaceID, userID)
 		if err == nil {
 			var access AccessContext
-			read.Data, access, err = s.projectDocumentRecordMetadataWithAccess(snapshot, workspace, userID, key, read.Data)
+			read.Data, access, err = s.projectDocumentRecordMetadataWithAccess(snapshot, workspace, userID, key, read.Data, nil, nil, nil)
 			if err == nil && wide {
 				read.windowPolicy = access.policy
 				err = read.documentTrash(snapshot, request)
@@ -756,19 +756,86 @@ func (r *DocumentRead) loadDocumentSummary(ctx context.Context, node metadataLog
 // the same repeatable snapshot. Installation JSON and its derived users have
 // their own reader, registered into this read's output lifetime above.
 func (r *DocumentRead) documentProjectionWork(ctx context.Context, accessWorkspaceID, userID string, actorIDs ...string) error {
-	// ResolveAccess runs before and after projection. Its principal query has
-	// an independent workspace binding and can repeat the user on each grant.
-	if err := r.documentProjectionRows(ctx,
-		[]string{"u.id", "u.email", "u.name", "u.display_name", "u.avatar_url", "u.email_verified_at", "u.active", "u.deleted_at", "m.role", "m.status", "t.team_id", "t.role"},
-		`FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id LEFT JOIN team_memberships t ON t.workspace_id=m.workspace_id AND t.user_id=m.user_id WHERE m.workspace_id=? AND m.user_id=?`,
-		accessWorkspaceID, userID); err != nil {
+	if err := r.documentPrincipalWork(ctx, accessWorkspaceID, userID); err != nil {
 		return err
 	}
+	return r.documentRosterWork(ctx, userID, actorIDs...)
+}
+
+func (r *DocumentRead) documentPrincipalWork(ctx context.Context, accessWorkspaceID, userID string) error {
+	// ResolveAccess runs before and after projection. Its principal query has
+	// an independent workspace binding and can repeat the user on each grant.
+	return r.documentProjectionRows(ctx,
+		[]string{"u.id", "u.email", "u.name", "u.display_name", "u.avatar_url", "u.email_verified_at", "u.active", "u.deleted_at", "m.role", "m.status", "t.team_id", "t.role"},
+		`FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id LEFT JOIN team_memberships t ON t.workspace_id=m.workspace_id AND t.user_id=m.user_id WHERE m.workspace_id=? AND m.user_id=?`,
+		accessWorkspaceID, userID)
+}
+
+func (r *DocumentRead) documentRosterWork(ctx context.Context, userID string, actorIDs ...string) error {
 	role, _, err := r.owner.store.WorkspaceRole(ctx, r.Data.Workspace.ID, userID)
 	if err != nil {
 		return err
 	}
 	return r.documentDirectoryProjectionWork(ctx, userID, role, actorIDs...)
+}
+
+// Read application members in directory order, including suspended accounts.
+// Close the cursor before resolving policy or reading larger installations.
+func (r *DocumentRead) projectViewerWork(ctx context.Context, tx *sqlTx, userID string) (bool, error) {
+	workspace, s := r.Data.Workspace.ID, r.owner.store
+	selection, args := taskMemberSelection(workspace, []string{userID})
+	size := r.documentProjectionQuery([]string{"team_id", "user_id", "role", "joined_at", "origin"},
+		"FROM team_memberships m WHERE workspace_id=?"+selection)
+	guard := "0"
+	var bindings []any
+	if s.dialect == "sqlite" {
+		// Dynamic storage types can change ID equality or fail numeric scans.
+		guard = `CASE WHEN EXISTS (SELECT 1 FROM workspace_memberships m LEFT JOIN auth_users u ON u.id=m.user_id
+			WHERE m.workspace_id=? AND (typeof(m.user_id)<>'text' OR typeof(u.id)<>'text' OR typeof(u.active)<>'integer'))
+			OR EXISTS (SELECT 1 FROM team_memberships WHERE workspace_id=? AND typeof(user_id)<>'text')
+			OR EXISTS (SELECT 1 FROM team_default_favorites WHERE workspace_key=? AND typeof(position) NOT IN ('integer','real'))
+			THEN 1 ELSE 0 END`
+		bindings = []any{workspace, workspace, r.Data.Workspace.URLKey}
+	}
+	length := r.owner.byteLength("a.data")
+	query := "SELECT row_count,byte_count," + guard + ",apps.id,COALESCE(" + length + ",0),CASE WHEN " + length + "<=? THEN a.data END FROM (" + size + `) projection_work
+		LEFT JOIN (SELECT u.id,u.display_name FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id
+			WHERE m.workspace_id=? AND SUBSTR(u.id,1,4)='app_') apps ON 1=1
+		LEFT JOIN application_installations a ON a.user_id=apps.id ORDER BY lower(apps.display_name),apps.id`
+	bindings = append(append(bindings, metadataRecordChunkBytes), args...)
+	rows, err := s.db.QueryContext(ctx, query, append(bindings, workspace)...)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	var apps []projectInstallation
+	var count, sizeBytes int64
+	for rows.Next() {
+		var full, n int64
+		var id, raw sql.RawBytes
+		if err := rows.Scan(&count, &sizeBytes, &full, &id, &n, &raw); err != nil || full != 0 {
+			return false, err
+		}
+		if bytes.HasPrefix(id, []byte("app_")) {
+			if int64(len(raw)) != n {
+				raw = nil // The ordinary reader checks the length and streams large records.
+			}
+			if err := r.owner.reserve(ctx, 4096+uint64(len(id))+uint64(len(raw))); err != nil {
+				return false, err
+			}
+			apps = append(apps, projectInstallation{tx, string(id), bytes.Clone(raw)})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	for _, app := range apps {
+		owned := context.WithValue(ctx, projectInstallationKey{}, app)
+		if err := s.decorateAppUser(owned, &domain.User{ID: app.id}); err != nil {
+			return false, err
+		}
+	}
+	return true, r.reserveDocumentProjection(ctx, count, sizeBytes)
 }
 
 func (r *DocumentRead) documentDirectoryProjectionWork(ctx context.Context, userID, role string, actorIDs ...string) error {
@@ -829,6 +896,10 @@ func (r *DocumentRead) admitDocumentProjection(ctx context.Context, query string
 	if err := r.owner.store.db.QueryRowContext(ctx, query, args...).Scan(&count, &size); err != nil {
 		return err
 	}
+	return r.reserveDocumentProjection(ctx, count, size)
+}
+
+func (r *DocumentRead) reserveDocumentProjection(ctx context.Context, count, size int64) error {
 	if count < 0 || size < 0 || uint64(count) > uint64(metadataWorkBytes())/4096 || uint64(size) > uint64(metadataWorkBytes())/32 {
 		return ErrMetadataWorkBudget
 	}

@@ -211,7 +211,7 @@ func scaleHTTPPeers(t *testing.T) (peerServers, store.DatabaseConfig) {
 	return peers, f.config
 }
 
-func scaleWarmCredential(t *testing.T, repo *store.SQLiteStore, workspace, secret string) {
+func scaleWarmCredential(t *testing.T, repo *store.SQLiteStore, workspace, secret string) domain.APIKey {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -236,4 +236,5 @@ func scaleWarmCredential(t *testing.T, repo *store.SQLiteStore, workspace, secre
 	if stored.Key.LastUsedAt == nil {
 		t.Fatal("credential use was not stored")
 	}
+	return auth.Key
 }

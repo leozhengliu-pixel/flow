@@ -159,6 +159,8 @@ func labelDeletionEvent(eventType, id string, ids []string, base domain.Bootstra
 }
 
 func insertLabelDeletionEvent(ctx context.Context, tx *sqlTx, event domain.DomainEvent, workspace, workspaceID string, cascade *PostCommitJob) error {
+	// Both deletion kinds can update projects. Only a cascade invalidates issues in the journal.
+	tx.labelCatalogWorkspace = workspace
 	if cascade != nil {
 		tx.labelDeletionWorkspace = workspace
 		// Stage the cascade after the metadata callbacks. Defer their

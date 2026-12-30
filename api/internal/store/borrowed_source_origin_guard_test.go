@@ -18,6 +18,8 @@ import (
 // constructors. Fingerprints deliberately require re-audit even for harmless
 // changes to a carrier: metadata can escape through an existing captured value.
 func TestBorrowedSourceOriginGuard(t *testing.T) {
+	// Import sizing saves only generated job IDs, cloned column names and
+	// scalar counts. Statement sizing reads arguments without retaining them.
 	// Empty content scopes inspect only the input lengths before returning.
 	// Paged projection keeps only IDs, slugs and membership flags in
 	// lookup tables local to the current viewer's request.
@@ -206,7 +208,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"workflow_run_read.go":  "b63e4ca5450f948cd425b7b4b4580d6e697b8acb93e868874427f7be786012e6",
 		"workflow_run_write.go": "ab98b8f5f9143465d5af5edc4692a15329546711ff0191bdd4ac161a3e1ec990",
 		// Comment recovery clears the request snapshot before checking the event ID.
-		"bounded_discussion_write.go": "8e3d0cba4b5475b8572fb1c181fe8f3b8d66ca05afbbe5a591f2d8f4dd72c9e9",
+		"bounded_discussion_write.go": "a57b7b90735ecb60cd10dad02faed30e107027c0f33e817e4df2d16be8e6f0f5",
 		// Only a size comparison survives the scoped workflow read.
 		"workflow_state_deletion.go": "37e824b8e6ed56836e3b28e8b4216cf38f4f904d593c6b50ef699f84abbc1c58",
 		"issue_records.go":           "84eb27f34d46fc7ce932df203077e038ed20c3acab89b86aaf6c353dba822a15",
@@ -214,7 +216,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_field_history.go": "699671541205562afab83efb064df2fe403c3889f5e607220e232d9badd67480",
 		// Release membership comes from the bound transaction at its original
 		// stamp. The request owns the selected IDs after the source closes.
-		"issue_query.go": "9c7deb5ccc1609dc7168522911368ed282b70143824a4bfce3a32f0bfc9b4295",
+		"issue_query.go": "536a9cf01b8e005b33166e7dd682e5579c83031b4029e30150376777beacd7cf",
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		// Reads the actor index only for the authorized page's IDs.
 		"issue_activity_read.go": "8f427d6ec214d12377fd8d53364c2e8ef21724bbed0c5ead92e62cb6ac084bac",
@@ -249,17 +251,17 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"notification_query.go":  "89bdc867d12d3b0cfa3b8c73473b3f15ef20be39d3fa04563a122af655841e96",
 		"project_detail_read.go": "11fa2c325fc413e0923e7a9bb8d0af3ce0ca01ca2ab7f2f1a3899f98030e414a",
 		// Account edits keep the existing SQL source and reject identities erased since the prior read.
-		"auth.go":                               "a602497febc64ddc55a522c1cfbe8413bcd0c72dd0e33587274f4f56a8544b38",
+		"auth.go":                               "f0302c743e21e66cb6d95998140114fc044f63b27bf743e67c5a553e6c79343d",
 		"team_default_favorites.go":             "58ac6d2528e689f5bfcd052fed47fb5145f11ea8b1529315b776397e81aa26a3",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go": "38311b9e6aa061640757a1155e47a6ab8692ec0aef4cfe0f301c9cceb45f3c14",
+		"../../cmd/server/advanced_features.go": "a547df91eba7c42069cb8f4733a351c7e9644466770f93783f587670a085f514",
 		"../../cmd/server/loop_settings.go":     "361b730dfef0e64732600c547696de5d3ac84be49b6c9465cad13101f02d2a1f",
 		// Dashboard counts keep the same metadata and SQL reader through the final widget.
 		"../../cmd/server/dashboards_content_search.go": "f48bcc9e159d0260c553d5874e8520dc6a1e0b5722f5d1cf7fc85d8092261c8d",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "b38dd2e99bf7b87465ef18ab2987bf32d1d4381298fb05c6e6b4690cb564470c",
+		"../../cmd/server/main.go":               "3387126517ea1a7a1338ee9294c16425c42a3b2c79393ac456b0caa5e22957a7",
 		"../../cmd/server/notification_state.go": "f9009ca986253e3c1b8f984e3a67e17b8248ed62f47b2c177b9bc1f6953931f1",
 		"../../cmd/server/personal_data.go":      "5868814afd22a92d4a1567497e535f977d2b4decefd1ce3bb47151ebba0bfef8",
 		"../../cmd/server/cold_dispatch.go":      "0dd8285cd2e6a6300bda4b04764eb4e18c98158d8caf8fa1db2b5856f42f77d8",
@@ -290,8 +292,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/triage_suggestions.go":              "6a98d0ba4d99cb8ed416371a6c4a0e233f4a5a4ddb045db29ffb58fc00ec05d9",
 		"../../cmd/server/settings_features.go":               "4af7e10aa062a93a50828ade445cef34520e20f0c053dd14b410f52fd6d065cb",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
-		"content_records.go":                                  "7a3c8275fe907483ce4e655af0e9b39d30c65a0d337f6e7722caefa5077a752b",
-		"database.go":                                         "0f7dba9c19887bcc3f5d8489eb358fc93874b059e79498cb8ab8335add9183b5",
+		"content_records.go":                                  "6bbdada538567a4cc803de45f218077e1b33b6566518a6c57138f6d25f373643",
+		"database.go":                                         "77fadec85b0b123453e33ea11d60489dcc9a163430d99cfaa1b9ca1d2bff209b",
 		"issue_access_metadata.go":                            "3bff61ab1d87740b8b0c23f4b5a5adcb4067f6ed73289f9d0b31a160bb1c3c9a",
 		"metadata_decode.go":                                  "13f0e29cef1975f429494f0d0a90187b72e8f52cb79b9c473e0a78ef3c131106",
 		"metadata_delta.go":                                   "57c454baa12a1beffb40a301fb12030b3647bdbca6fb2e97d1beb1af50230824",
@@ -300,14 +302,14 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"metadata_mutation.go":                                "a936b263c72f18a9faa24640ba9689c4b251358d02b464a539d304727ffe71e1",
 		"metadata_record_scope.go":                            "ae8e0e7a3a73d583bccf8cc054b865f74412e0fd606a9e951890899f4657fac1",
 		"read_snapshot.go":                                    "cc14903369aeacba0b8d30fe19573a6f5924790d2a235ed2c71b57bc654756b6",
-		"resource_access.go":                                  "63b7cb57b3f4914f4b7b9a75f2861d864df7b64ecacb7fc2f4556f37930b2e2d",
+		"resource_access.go":                                  "199b1a94b748b97abb1d3dc1f5569d4d9fa91ebe7276db721e295123f160a85f",
 		"record_peer_state.go":                                "d77ec04d796fe0d599e68e25fc20eb8ddb76a5b2670eb4a0e12147d8a1336dba",
 		"epoch_access.go":                                     "3a90a16ace7b653f6269cef736dd758162ea758d5e754508dc3d3804f771903a",
 		// Re-audited for #334: a projects manifest past its header budget
 		// selects referenced projects from the same locked source copy, after
 		// one SQL read of team default favorites. No new carrier or origin.
 		"query_window_metadata.go":    "3a23a96ab6827533a8c54a35f1cf247fca7dcf6ada56fd11f0b08ac7a80cf626",
-		"record_selection.go":         "2ccd11a87efee5b2a0c77d29c7ed8c218d0c9f676e574986dd0cd0b3be132f0a",
+		"record_selection.go":         "cc74de04e9d1106de9d1bf57474d3f2d3c4c10b32da1640f754db5cc99ac5e74",
 		"resource_reads.go":           "301e8a9817eff89f29fb6ee74929c294856583f42c2e3f7df901338f0fef318c",
 		"issue_authorization_read.go": "efe904501fb0cf6e57a1c0eb0ffc84020cbea7abe3e78ab1281df6bd9b2eae86",
 		// Creation binds only the attempt transaction to the membership and session checks. Failed installs mark the same workspace stale under its residency lock.
@@ -350,7 +352,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"desktop_ack_write.go":             "2786871ad81eca33fda05167899ec673c85236be656e6e49fd17836857804e19",
 		"document_auxiliary_read.go":       "d0ad436927ef68730f5da4fc8bcdbee066623771567ed491bf925d70667f1b15",
 		"document_directory_read.go":       "8f5aca8f8bd3b435343fe1e355de192fdbc22b49c11cfc3b1fd673e2c7b5e0bb",
-		"document_read.go":                 "6f74b3b4c4e5735c821712d0dd52627e1a13cbf27d2f3c07a0baab9a2985ef30",
+		"document_read.go":                 "dc156d6a2a53761932c495e3af91d5f17c301873a7602965ad888a28bb6460ad",
 		"general_bootstrap_read.go":        "5f593a4b78928e16ebefc92d6ed146df804aa35b333e23ab4c684d0be3fba3ff",
 		"installed_resource_point_read.go": "552c7a491378a72c00de202b0ead97b7f946884ac79e6922c9aac764701eabaf",
 		"issue_authorization_policy.go":    "201322403840dcb84c362a239679c3e74dd82370cc6c505f8c3334bcb39d5a85",
@@ -367,7 +369,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"legacy_event_policy_read.go": "109909ff2174f6cb3aa2b639a41eb003b2547e5c0028294bddaefa9e9c3ad4d5",
 		"legacy_import_inputs.go":     "0448187a80aeeb2866c106f8a1cb80dc24def6e660e5a7af4bb2006fc0fbb3d6",
 		"native_reads.go":             "7009c118759baaa3a026b543e136a56ffeb9297703a370345a55f8e2fcbe55f9",
-		"notification_visibility.go":  "1682d1ffb5b2f8a2bc8cd85d9370c5a1b33a1036a597bc49836faad16c9a223d",
+		"notification_visibility.go":  "83907aedc0fa3792a0624762801082aaf848c2a4f393f6c63e278d8180291626",
 		// Notification lists one row through the read's own snapshot and
 		// scope filters, and finishes it like Query.
 		// Re-audited for #334: referenced project headers decode from the
@@ -391,7 +393,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// frames from its SQL snapshot and retain the caller's handoff rules.
 		// Document pages and label or initiative pages retain separate SQL bindings.
 		// Each borrows only the request transaction through output validation.
-		"resource_directory_read.go": "5af3e53e79397f4d0f0f570730465e13573e325727596a460ac50bfabd257ad8",
+		// Project projection passes the directory and its reader only to the
+		// two access resolutions before rollback. Delivery still checks live SQL.
+		"resource_directory_read.go": "4ba83ac9667a33ca969a2d7d233d879aff29a9fa6090db4479071a53862feec7",
 		// Directory authorization shares the same SQL stamp check. It borrows
 		// only a matching installed generation, with its own projection owner.
 		"resource_policy_memo.go": "1b40039e7f201877953ec14ac8fc6245f602ea8b960162d4f22b160d856640ae",
@@ -421,7 +425,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// and fill stamp, including canonical-only cache misses. Per-kind
 		// readers close before publication. The MySQL batch stays request-local.
 		// A search with a pinned reader does not wait for another cache fill.
-		"search_metadata.go": "cd8022199872fff59e1c4cbfc2f5926db20f90e40d99c60a51522d745b74d45e",
+		"search_metadata.go": "5645c91b29c1f9fcdfd698cc3ff3feb7bd1ab35cb70a772c8bf86a5d5acd75a4",
 		// Cold-request route: the cold store stays inside its callback.
 		"../../cmd/server/oauth_authorized_applications.go": "8a0e9bec2c8ea317de40e3e4872b8587a6930369391d9e70fa7b895c38c94e9a",
 		// The issue read owns a SQL transaction and the policy it uses.
@@ -430,8 +434,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Live version checks select the critical pool. Sync still calls the snapshot-bound helper directly.
 		// A single issue may take its team and absence of grants from its own SQL row. No borrowed data or transaction escapes.
 		// Grouped issue bodies and display references are owned values from the same request reader. The snapshot and live version checks still follow hydration.
-		"event_access.go":          "6afab5dddb0147d05750be66e9a8f67cf7f0c51424fb91f790bdff449c6fa9c1",
-		"record_journal.go":        "366b35e2c6ae2cec7830a371d29ec7e02623147d88d19e18371e2bb3aef3e987",
+		"event_access.go":          "82e08293b237ef1c436adadc34f9fecad86a18f3aaae7e2b40cdc74e6fd73374",
+		"record_journal.go":        "d171697053d197a6c000b9940d045408037984412c3fd52b7e91b8094f065ec6",
 		"sync_changes_snapshot.go": "7fe635fff0e7008ff236b99aab7eed76184c0f83527f54a1fe489c836ca82ac8",
 		// Search reuses only the same policy, transaction and workspace binding.
 		// Membership entries use the epoch read by the owner of that transaction.

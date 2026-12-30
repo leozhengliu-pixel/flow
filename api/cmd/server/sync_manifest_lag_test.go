@@ -40,7 +40,7 @@ func TestSyncManifestDuringPeerLag(t *testing.T) {
 		handler.ServeHTTP(w, req)
 		return w
 	}
-	for _, query := range []string{"", "?surface=projects-page", "?surface=initiatives-page", "?surface=resource-window", "?surface=local-store", issues, issues + "&counts=1"} {
+	for _, query := range []string{"", "?surface=projects-page", "?surface=initiatives-page", "?surface=resource-window", "?surface=local-store", issues, issues + "&counts=1", issues + "&counts=1&onStale=reset"} {
 		t.Run("open"+query, func(t *testing.T) {
 			want := decodeRecorder[map[string]any](t, read(p.host.Config.Handler, query), http.StatusOK)
 			got := decodeRecorder[map[string]any](t, read(handler, query), http.StatusOK)
@@ -52,7 +52,7 @@ func TestSyncManifestDuringPeerLag(t *testing.T) {
 					t.Errorf("different manifest %s", field)
 				}
 			}
-			if strings.HasSuffix(query, "&counts=1") && got["issueCount"] == nil {
+			if strings.Contains(query, "&counts=1") && got["issueCount"] == nil {
 				t.Error("missing issue count")
 			}
 		})

@@ -115,6 +115,7 @@ func (s *server) retryImport(w http.ResponseWriter, r *http.Request) {
 		job.RowErrors = []domain.ImportRowError{}
 		job.Checkpoint = 0
 		job.Error = ""
+		job.SuggestedRows = 0
 		job.RetryCount++
 		job.UpdatedAt = time.Now().UTC()
 		updated = *job
@@ -142,6 +143,7 @@ func (s *server) resumeImport(w http.ResponseWriter, r *http.Request) {
 		}
 		job.Status = "mapping"
 		job.Error = ""
+		job.SuggestedRows = 0
 		job.UpdatedAt = time.Now().UTC()
 		updated = *job
 		appendAudit(data, "resumed", "import", id, map[string]any{"checkpoint": job.Checkpoint})

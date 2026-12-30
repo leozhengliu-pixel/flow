@@ -22,6 +22,13 @@ func (s *SQLiteStore) tryAdmitAdditionalMetadataWork(ctx context.Context, bytes 
 			return ctx, release, nil
 		}
 	}
+	if b, _ := ctx.Value(inboxGroupLockKey{}).(*issueInbox); b != nil && (b.notices != nil || b.channels != nil) {
+		if next, release, err := s.tryMetadataWork(ctx, bytes, true); err != ErrMetadataWorkBudget {
+			return next, release, err
+		}
+		b.notices, b.channels = nil, nil
+		b.owner.Close()
+	}
 	return s.tryMetadataWork(ctx, bytes, false)
 }
 

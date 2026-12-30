@@ -11620,10 +11620,15 @@
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Import jobs.",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ImportJobStatus"
+                  }
+                }
               }
             }
           },
@@ -11655,10 +11660,12 @@
         ],
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Import job.",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ImportJobStatus"
+                }
               }
             }
           },
@@ -11724,6 +11731,9 @@
           }
         ],
         "responses": {
+          "413": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -11819,6 +11829,9 @@
         "summary": "POST /api/imports/preview",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
+          "413": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -21693,6 +21706,9 @@
           }
         ],
         "responses": {
+          "413": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -21918,6 +21934,9 @@
         "summary": "POST /api/migrations/preview",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
+          "413": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -22076,7 +22095,8 @@
                       }
                     },
                     "unreadCount": {
-                      "type": "integer"
+                      "type": "integer",
+                      "description": "The count covers unread notifications across Inbox pages. A nonempty cursor with `skipUnreadCount=true` omits it. Browser requests for a specific `id` or `pendingDesktop=true` skip the count calculation and return zero when the field is present."
                     },
                     "nextCursor": {
                       "type": "string"
@@ -22100,7 +22120,26 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Pass the previous page’s nextCursor to load the next page.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "skipUnreadCount",
+            "in": "query",
+            "description": "On a cursor page, omit unreadCount when true. Defaults to false.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ]
       }
     },
     "/api/notifications/{id}": {
@@ -54880,6 +54919,34 @@
             }
           }
         ]
+      },
+      "ImportJobStatus": {
+        "type": "object",
+        "required": [
+          "id",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "rowsTotal": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Input row count, including skipped rows. Can be present without `rows`. Omitted when zero."
+          },
+          "suggestedRows": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Older jobs may include an unverified estimate. Do not use it to choose a file size."
+          }
+        }
       }
     },
     "parameters": {

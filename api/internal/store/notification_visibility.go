@@ -566,7 +566,9 @@ func (r *NotificationVisibilityRead) Query(q NotificationQuery) (NotificationPag
 		}
 	}
 	var err error
-	result.UnreadCount, err = r.unread(q)
+	if !q.SkipUnreadCount {
+		result.UnreadCount, err = r.unread(q)
+	}
 	if err == nil {
 		err = r.finish()
 	}

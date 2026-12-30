@@ -62,6 +62,16 @@ func issueBatchSnapshotFor(t *testing.T, f scaleFixture, data domain.Bootstrap, 
 	if err != nil {
 		t.Fatal(err)
 	}
+	result := issueContentSnapshot(t, ctx, f, tx, event)
+	if len(result.events) != 1 || len(result.signals) != len(data.Notifications) || len(result.cycles) != 2 || len(noticeResultRows(t, tx, tx.journalToken, "SELECT record_key FROM record_journal_dirty WHERE tx_id=?")) != 0 {
+		t.Fatalf("events=%d signals=%d links=%d or dirty records left", len(result.events), len(result.signals), len(result.cycles))
+	}
+	return result
+}
+
+func issueContentSnapshot(t *testing.T, ctx context.Context, f scaleFixture, tx *sqlTx, event domainEventRow) issueBatchSnapshot {
+	t.Helper()
+	key := f.data.Workspace.URLKey
 	if _, err := insertDomainEvent(ctx, tx, event); err != nil {
 		t.Fatal(err)
 	}
@@ -85,9 +95,6 @@ func issueBatchSnapshotFor(t *testing.T, f scaleFixture, data domain.Bootstrap, 
 		t.Fatal(err)
 	}
 	result.change.TxID = ""
-	if len(result.events) != 1 || len(result.signals) != len(data.Notifications) || len(result.cycles) != 2 || len(noticeResultRows(t, tx, tx.journalToken, "SELECT record_key FROM record_journal_dirty WHERE tx_id=?")) != 0 {
-		t.Fatalf("events=%d signals=%d links=%d or dirty records left", len(result.events), len(result.signals), len(result.cycles))
-	}
 	return result
 }
 

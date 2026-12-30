@@ -56,15 +56,42 @@ func TestAgentChangeUndoPointWrites(t *testing.T) {
 	repo.SetRealtimeSink(func(workspace string, event domain.RealtimeEvent) {
 		switch event.Type {
 		case "view.deleted":
-			if deletes.Add(1) != cards.Load()+1 {
-				t.Error("next view deleted before the previous card was saved")
+			removed := deletes.Add(1)
+			if removed != cards.Load() {
+				t.Error("expected one card write before each removal")
+			}
+			read, err := repo.ReadAgentConversation(t.Context(), ws, session.UserID, session.ID, false)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer read.Close()
+			if len(read.Session.Messages) != 1 || len(read.Session.Messages[0].Parts) != len(reply.Parts) {
+				t.Error("missing saved steps during Undo")
+				return
+			}
+			parts := agentChangeParts(read.Session.Messages[0])
+			current := len(reply.Parts) - int(removed)
+			if len(parts) != len(reply.Parts) || current < 0 {
+				t.Errorf("got %d cards after %d removals", len(parts), removed)
+				return
+			}
+			for i, part := range parts {
+				change := part.ToolCall.Change
+				if i == current {
+					if change.EntityID != event.AggregateID || change.Undoable || !strings.Contains(change.Note, "may already be undone") {
+						t.Errorf("expected a saved warning for %q, got %+v", event.AggregateID, change)
+					}
+				} else if !change.Undoable || change.Note != "" || (change.State == "undone") != (i > current) {
+					t.Errorf("unexpected card during removal of %q: %+v", event.AggregateID, change)
+				}
 			}
 		case "agent.message_changes":
 			var payload struct {
 				MessageID string
 				Undo      bool
 			}
-			if cards.Add(1) != deletes.Load() || workspace != ws || event.AggregateID != session.ID || event.ActorID != session.UserID ||
+			if cards.Add(1) != deletes.Load()+1 || workspace != ws || event.AggregateID != session.ID || event.ActorID != session.UserID ||
 				json.Unmarshal(event.Payload, &payload) != nil || payload.MessageID != reply.ID || !payload.Undo {
 				t.Error("unexpected Undo card event")
 			}
@@ -85,8 +112,8 @@ func TestAgentChangeUndoPointWrites(t *testing.T) {
 	w := httptest.NewRecorder()
 	f.host.Config.Handler.ServeHTTP(w, r)
 	var answer changeAnswer
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &answer) != nil || int(cards.Load()) != len(reply.Parts) {
-		t.Fatalf("Undo status %d, saved %d cards", w.Code, cards.Load())
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &answer) != nil || int(deletes.Load()) != len(reply.Parts) || cards.Load() != deletes.Load()+1 {
+		t.Fatalf("Undo status %d, %d removals, %d card writes", w.Code, deletes.Load(), cards.Load())
 	}
 	saved := authRequest[domain.AgentSession](t, f.admin, http.MethodGet, f.host.URL+"/api/agent/sessions/"+session.ID, nil, ws, http.StatusOK)
 	if len(saved.Messages) != 1 || saved.Messages[0].ID != reply.ID {
@@ -97,7 +124,7 @@ func TestAgentChangeUndoPointWrites(t *testing.T) {
 		t.Fatalf("reloaded %d cards", len(parts))
 	}
 	for i, part := range parts {
-		if part.ID != reply.Parts[i].ID || answer.Outcomes[part.ID] != "Undone" || part.ToolCall.Change.State != "undone" {
+		if part.ID != reply.Parts[i].ID || answer.Outcomes[part.ID] != "Undone" || part.ToolCall.Change.State != "undone" || !part.ToolCall.Change.Undoable || part.ToolCall.Change.Note != "" {
 			t.Errorf("card %q: outcome %q, state %q", part.ID, answer.Outcomes[part.ID], part.ToolCall.Change.State)
 		}
 	}
@@ -107,9 +134,9 @@ func TestAgentChangeUndoPointWrites(t *testing.T) {
 }
 
 func TestAgentChangeSavedSteps(t *testing.T) {
-	var rename atomic.Pointer[func()]
+	var onTargets atomic.Pointer[func()]
 	agentChangeTargetsHook = func() {
-		if run := rename.Swap(nil); run != nil {
+		if run := onTargets.Swap(nil); run != nil {
 			(*run)()
 		}
 	}
@@ -151,7 +178,7 @@ func TestAgentChangeSavedSteps(t *testing.T) {
 			t.Errorf("rename chat: %v", err)
 		}
 	}
-	rename.Store(&renameChat)
+	onTargets.Store(&renameChat)
 	var writes, refusals atomic.Int32
 	var refuse, permanent atomic.Bool
 	repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
@@ -215,6 +242,20 @@ func TestAgentChangeSavedSteps(t *testing.T) {
 		t.Fatalf("card save: %q %v writes %d refusals %d", failed.Error, failed.Current.Outcomes, writes.Load(), refusals.Load())
 	}
 	check(failed.Current.AgentSession, "")
+	refuse.Store(false)
+	reloaded := authRequest[domain.AgentSession](t, f.admin, http.MethodGet, chat, nil, workspace, http.StatusOK)
+	check(reloaded, "")
+	parts := agentChangeParts(reloaded.Messages[0])
+	saved := parts[2].ToolCall.Change
+	if saved.Undoable || saved.Note != failed.Error || !parts[1].ToolCall.Change.Undoable || !parts[0].ToolCall.Change.Undoable {
+		t.Errorf("expected only the interrupted step to show the warning: %+v", saved)
+	}
+	unexpected := func() { t.Error("selected the interrupted step again") }
+	onTargets.Store(&unexpected)
+	again := authRequest[changeRefusal](t, f.admin, http.MethodPost, action+"/undo", map[string]any{"partIds": []string{"saved"}}, workspace, http.StatusConflict)
+	if again.Error != failed.Error || again.Current.Outcomes["saved"] != failed.Error || writes.Load() != 3 {
+		t.Fatalf("repeat after reload: %q %v writes %d", again.Error, again.Current.Outcomes, writes.Load())
+	}
 }
 
 func TestAgentChangeDefaultWorkspace(t *testing.T) {
@@ -1236,5 +1277,74 @@ func TestAgentTeamFormerIdentifierUndoRestore(t *testing.T) {
 		if err != nil || got.Title != step.title || got.Team.ID != to.ID || got.Identifier != moved.Identifier {
 			t.Fatalf("undo=%v title=%q team=%s identifier=%s err=%v", step.undo, got.Title, got.Team.ID, got.Identifier, err)
 		}
+	}
+}
+
+// Drop only the answer to the first commit containing this event.
+func loseCardEventAnswer(t *testing.T, f scalePlatformFixture, kind, id string, rollback bool) *atomic.Bool {
+	t.Helper()
+	lost := new(atomic.Bool)
+	q := pinnedRequestRebind(platformDatabaseFixtureScaleDatabaseConfig(t).Driver, "SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type=? AND aggregate_id=?")
+	f.repository.SetWriteCommitForTesting(t, false, nil, func(tx *sql.Tx) error {
+		if !lost.Load() {
+			var n int
+			if err := tx.QueryRow(q, f.data.Workspace.ID, kind, id).Scan(&n); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+			if n > 0 && lost.CompareAndSwap(false, true) {
+				if rollback {
+					if err := tx.Rollback(); err != nil {
+						return err
+					}
+					return sql.ErrConnDone
+				}
+				return loseUploadReply(tx)
+			}
+		}
+		return tx.Commit()
+	}, false)
+	return lost
+}
+
+func TestAgentUndoFirstWarningLostAnswer(t *testing.T) {
+	for _, outcome := range []string{"committed", "rolled back"} {
+		t.Run(outcome, func(t *testing.T) {
+			rollback := outcome == "rolled back"
+			f, r, session, reply := agentViewChangeReply(t)
+			ws := f.data.Workspace.URLKey
+			reply.Parts = reply.Parts[:1]
+			if _, err := f.service.persistAgentCompletion(r, session, reply); err != nil {
+				t.Fatal(err)
+			}
+			lost := loseCardEventAnswer(t, f, "agent.message_changes", session.ID, rollback)
+			url := f.host.URL + "/api/agent/sessions/" + session.ID + "/messages/" + reply.ID + "/undo"
+			var deleted atomic.Int32
+			f.repository.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) {
+				if e.Type == "view.deleted" && e.AggregateID == reply.Parts[0].ToolCall.Change.EntityID {
+					deleted.Add(1)
+				}
+			})
+			defer f.repository.SetRealtimeSink(nil)
+			status, _ := personalDataRequest(t, f.admin, http.MethodPost, url, map[string]any{}, ws)
+			if !lost.Load() {
+				t.Fatal("missing lost marker answer")
+			}
+			read, err := f.repository.ReadAgentConversation(t.Context(), ws, session.UserID, session.ID, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer read.Close()
+			change := lastAgentMessage(read.Session).Parts[0].ToolCall.Change
+			if rollback {
+				if status != http.StatusConflict || deleted.Load() != 0 || !change.Undoable || change.Note != "" || change.State != "" {
+					t.Fatalf("status %d, deletes %d, change %+v", status, deleted.Load(), change)
+				}
+				return
+			}
+			if status != http.StatusOK || deleted.Load() != 1 || change.State != "undone" {
+				t.Fatalf("status %d, deletes %d, state %q, note %q", status, deleted.Load(), change.State, change.Note)
+			}
+		})
 	}
 }

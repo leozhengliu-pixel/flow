@@ -713,3 +713,127 @@ func TestProjectDirectoryRecoveryPreservesStoredFields(t *testing.T) {
 		}
 	})
 }
+
+func TestProjectPageViewerBoundaries(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace
+	f.SeedAgentBudgetMembersForTesting(t, ws.URLKey, ws.ID, 1)
+	user := ws.URLKey + "-member0"
+	if err := f.RefreshInstalledMetadataSource(ctx, ws.URLKey); err != nil {
+		t.Fatal(err)
+	}
+	access, err := f.ResolveProjectDirectoryAccess(ctx, ws.URLKey, user, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(ctx context.Context, access AccessContext, narrow bool) {
+		t.Helper()
+		var guarded, full int
+		ctx = WithSQLStatementObserver(ctx, func(q string) {
+			if strings.Contains(q, "projection_work") && strings.Contains(q, "LEFT JOIN application_installations") {
+				guarded++
+			}
+			if strings.Contains(q, "ORDER BY lower(u.display_name),u.id") {
+				full++
+			}
+		})
+		read, err := f.BeginAuthorizedProjectConnectionRead(ctx, ws.URLKey, user, access)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Close()
+		if read.ProjectViewerOnly != narrow || !read.Data.IssueCollectionPaged || read.Data.Viewer.ID != user || read.projectAccess.policy != nil {
+			t.Fatal("unexpected project connection policy")
+		}
+		if narrow {
+			if guarded != 1 || full != 0 || len(read.Data.Members)+len(read.Data.Users) != 0 {
+				t.Errorf("viewer read: guarded=%d full=%d members=%d users=%d", guarded, full, len(read.Data.Members), len(read.Data.Users))
+			}
+		} else if guarded != 0 || full != 1 || len(read.Data.Members) < 2 {
+			t.Errorf("general read: guarded=%d full=%d members=%d", guarded, full, len(read.Data.Members))
+		}
+	}
+	check(ctx, access, true)
+	for name, change := range map[string]func(*AccessContext){
+		"identity":   func(a *AccessContext) { a.PrincipalID = f.data.Viewer.ID },
+		"scope":      func(a *AccessContext) { a.CredentialScope += "x" },
+		"key":        func(a *AccessContext) { a.policy.key = &domain.APIKey{TeamRestriction: "selected"} },
+		"workspace":  func(a *AccessContext) { a.policy.workspace += "x" },
+		"stamp":      func(a *AccessContext) { a.policy.stamp.revision++ },
+		"generation": func(a *AccessContext) { a.AuthzEpoch = "other:" + a.AuthzEpoch; a.policy.epoch = a.AuthzEpoch },
+		"store":      func(a *AccessContext) { a.policy.store = &SQLiteStore{db: f.db} },
+		"point":      func(a *AccessContext) { a.policy.pointContent = func(string) bool { return true } },
+		"project":    func(a *AccessContext) { a.policy.projectRef = "one" },
+		"inactive":   func(a *AccessContext) { a.policy.metadata.Viewer.Active = false },
+		"role":       func(a *AccessContext) { a.policy.metadata.ViewerRole = "admin" },
+		"app":        func(a *AccessContext) { a.policy.metadata.Viewer.App = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			input, policy := access, *access.policy
+			input.policy = &policy
+			change(&input)
+			check(ctx, input, false)
+		})
+	}
+	t.Run("capture", func(t *testing.T) {
+		capture := &collaborationProjectionCapture{owner: &ResourceRead{store: f.SQLiteStore}}
+		defer capture.owner.Close()
+		check(context.WithValue(ctx, collaborationProjectionCaptureKey{}, capture), access, false)
+		if !capture.captured {
+			t.Fatal("missing collaboration projection")
+		}
+	})
+	t.Run("installed pin", func(t *testing.T) {
+		parent, ok, err := f.BeginInstalledMetadataRead(ctx, ws.URLKey)
+		if err != nil || !ok {
+			t.Fatal(err)
+		}
+		defer parent.Close()
+		pinned, err := parent.Context(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(pinned, access, false)
+	})
+	t.Run("borrowed", func(t *testing.T) {
+		held, release, err := f.BeginWorkspaceRead(WithColdWork(ctx, "directory snapshot fixture"), ws.URLKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		check(held, access, false)
+	})
+	t.Run("issue pin", func(t *testing.T) {
+		snapshot, err := f.BeginIssueReadSnapshot(ctx, ws.URLKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer snapshot.Close()
+		if read, err := f.BeginAuthorizedProjectConnectionRead(snapshot.Context(), ws.URLKey, user, access); read != nil || !errors.Is(err, ErrPeerSnapshotRequired) {
+			t.Fatal("issue pin", err)
+		}
+	})
+	t.Run("lag", func(t *testing.T) {
+		source, err := f.retainMetadataLogicalSource(ctx, ws.URLKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer source.Release()
+		source.behind.Store(true)
+		defer source.behind.Store(false)
+		check(ctx, access, false)
+	})
+	canceled, cancel := context.WithCancel(ctx)
+	defer cancel()
+	canceled = WithSQLStatementObserver(canceled, func(q string) {
+		if strings.Contains(q, "projection_work") {
+			cancel()
+		}
+	})
+	if read, err := f.BeginAuthorizedProjectConnectionRead(canceled, ws.URLKey, user, access); read != nil || !errors.Is(err, context.Canceled) {
+		t.Fatal("canceled projection", err)
+	}
+	if used := f.MetadataWorkUsedForTesting(); used != 0 {
+		t.Fatalf("retained %d bytes", used)
+	}
+}

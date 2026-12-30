@@ -112,8 +112,10 @@ func (s *SQLiteStore) issueNestedDescendantsSQL(query IssueRecordQuery, roots []
 	args = append(args, rootArgs...)
 	args = append(args, query.Workspace)
 	args = append(args, baseArgs...)
-	args = append(args, query.Workspace, MaxNestedDescendants+1)
-	return withIssueCTE(prefix, cte) + "SELECT " + payload + "," + descriptionColumn + " FROM nest_tree t JOIN issue_records i ON i.workspace_key=? AND i.id=t.id WHERE t.depth>0 ORDER BY " + order + " LIMIT ?", args, nil
+	args = append(args, query.Workspace)
+	from := "nest_tree t JOIN issue_records i ON i.workspace_key=? AND i.id=t.id"
+	prefix, from, where, args, _ := s.customerOrderSource(query, withIssueCTE(prefix, cte), from, "t.depth>0", args)
+	return prefix + "SELECT " + payload + "," + descriptionColumn + " FROM " + from + " WHERE " + where + " ORDER BY " + order + " LIMIT ?", append(args, MaxNestedDescendants+1), nil
 }
 
 // issueNestedDescendants reads the descendants of roots that match the query,

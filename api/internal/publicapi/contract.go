@@ -5,6 +5,14 @@ import (
 	"flow/api/internal/store"
 )
 
+// InboxContinuation is the internal notifications response for a nonempty
+// cursor with skipUnreadCount=true. The first page still includes unreadCount.
+type InboxContinuation struct {
+	Notifications []domain.Notification `json:"notifications"`
+	NextCursor    string                `json:"nextCursor,omitempty"`
+	HasMore       bool                  `json:"hasMore"`
+}
+
 // Param documents one query or path parameter.
 type Param struct {
 	Name        string

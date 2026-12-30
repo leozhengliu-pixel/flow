@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -877,6 +878,89 @@ func TestWorkerThreadOutputReceipt(t *testing.T) {
 			if err != nil || saved.Version != task.Version+1 || json.Unmarshal(got.body, &response) != nil ||
 				response.ActivityID != items[0].ID || response.Session.ID != task.ID || response.Session.Version != saved.Version {
 				t.Fatalf("expected one version advance and its receipt, version=%d err=%v", saved.Version, err)
+			}
+		})
+	}
+}
+
+func TestWorkerThreadOutputCommitReply(t *testing.T) {
+	s, handler, run, task := workerRunReadFixture(t)
+	call := runtimeCall{method: "POST", path: "/internal/agent-runtime/runs/" + run.ID + "/activities",
+		worker: run.LeaseOwner, bearer: testWorkerSecret,
+		body: map[string]string{"type": "output", "activityId": "progress", "body": "Work in progress"}}
+	var attempts, inserts, commits, confirmations int
+	observed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := store.WithSQLStatementObserver(r.Context(), func(q string) {
+			switch {
+			case strings.Contains(q, "lease_until FROM application_agent_tasks"):
+				attempts++
+			case strings.HasPrefix(q, "INSERT INTO agent_run_keys"):
+				inserts++
+			case commits > 0 && strings.HasPrefix(q, "SELECT result FROM agent_run_keys"):
+				confirmations++
+			}
+		})
+		handler.ServeHTTP(w, r.WithContext(ctx))
+	})
+	defer s.store.SetObservedCommitAnswerForTesting(func() error {
+		if inserts > commits {
+			commits++
+			return sql.ErrConnDone
+		}
+		return nil
+	})()
+	status, body, _ := runtimeDo(t, observed, call)
+	if status != http.StatusOK || attempts != 1 || inserts != 1 || commits != 1 || confirmations != 1 {
+		t.Fatalf("status=%d attempts=%d inserts=%d commits=%d confirmations=%d", status, attempts, inserts, commits, confirmations)
+	}
+	replayed, second, _ := runtimeDo(t, handler, call)
+	saved, found, err := s.store.AgentRunKey(t.Context(), run.ID, "activity:progress")
+	if err != nil || !found || replayed != http.StatusOK || !bytes.Equal(saved, body) || !bytes.Equal(saved, second) {
+		t.Fatalf("receipt mismatch on replay, status=%d found=%v err=%v", replayed, found, err)
+	}
+	items, err := s.store.AgentActivities(t.Context(), task.WorkspaceKey, task.ID, "")
+	if err != nil || len(items) != 1 || items[0].Type != "output" {
+		t.Fatalf("activities=%d err=%v", len(items), err)
+	}
+	current, err := s.store.AgentTask(t.Context(), task.WorkspaceKey, task.ID)
+	if err != nil || current.Version != task.Version+1 {
+		t.Fatalf("session version=%d err=%v", current.Version, err)
+	}
+}
+
+func TestWorkerThreadOutputWriteRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cause  error
+		status int
+	}{
+		{"temporary", store.ErrDatabaseUnavailable, http.StatusOK},
+		{"permanent", errors.New("session read failed"), http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, run, task := workerRunReadFixture(t)
+			fault := failSettingsRead(t.Context(), ".storedAgentTask", tc.cause)
+			h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				r, closeReads := beginRequestResourceReads(r.WithContext(fault))
+				defer closeReads()
+				s.postAgentRunActivity(w, r, agentRuntimeCaller{worker: run.LeaseOwner}, run)
+			})
+			status, body, _ := runtimeDo(t, h, runtimeCall{method: "POST", path: "/activities",
+				body: map[string]string{"type": "output", "activityId": "progress", "body": "Work in progress"}})
+			if !fault.fired.Load() || status != tc.status {
+				t.Fatalf("injected=%t status=%d want=%d", fault.fired.Load(), status, tc.status)
+			}
+			want := 0
+			if tc.status == http.StatusOK {
+				want = 1
+			}
+			saved, found, err := s.store.AgentRunKey(t.Context(), run.ID, "activity:progress")
+			if err != nil || found != (want == 1) || found && !bytes.Equal(saved, body) {
+				t.Errorf("receipt found=%v err=%v", found, err)
+			}
+			items, err := s.store.AgentActivities(t.Context(), task.WorkspaceKey, task.ID, "")
+			if err != nil || len(items) != want {
+				t.Fatalf("activities=%d want=%d err=%v", len(items), want, err)
 			}
 		})
 	}

@@ -184,6 +184,7 @@ func TestScaleHotNotificationsDifferential(t *testing.T) {
 				}
 				for _, query := range []store.NotificationQuery{
 					{Limit: 3},
+					{Limit: 3, SkipUnreadCount: true},
 					{Limit: 5, Read: &readFalse},
 					{Limit: 5, Read: &readTrue},
 					{Limit: 100, IncludeArchived: true, IncludeDeleted: true, IncludeSnoozed: true},
@@ -203,6 +204,9 @@ func TestScaleHotNotificationsDifferential(t *testing.T) {
 						left, _ := json.Marshal(want)
 						right, _ := json.Marshal(got)
 						read.Close()
+						if query.SkipUnreadCount && (got.UnreadCount != 0 || want.UnreadCount != 0) {
+							t.Fatal("unexpected unread count")
+						}
 						if string(left) != string(right) {
 							t.Fatalf("query=%+v page=%d\nold=%s\nnew=%s", query, pageIndex, left, right)
 						}

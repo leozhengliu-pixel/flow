@@ -111,6 +111,17 @@ const objectBody = properties => ({ content: jsonBody({ type: 'object', properti
   groups.responses['2XX'] = { description: 'Issue groups or a complete count chart or page fallback for insightCountsV1.',
     content: jsonBody({ oneOf: [object({ groups: array({ type: 'object' }) }), { $ref: '#/components/schemas/InsightCountsV1' }] }) }
 }
+contract.schemas.ImportJobStatus = { type: 'object', required: ['id', 'status'], properties: {
+  id: { type: 'string' }, status: { type: 'string' }, error: { type: 'string' },
+  rowsTotal: { type: 'integer', minimum: 0, description: 'Input row count, including skipped rows. Can be present without `rows`. Omitted when zero.' },
+  suggestedRows: { type: 'integer', minimum: 1, description: 'Older jobs may include an unverified estimate. Do not use it to choose a file size.' },
+} }
+const importJob = { $ref: '#/components/schemas/ImportJobStatus' }
+paths['/api/imports'].get.responses['2XX'] = { description: 'Import jobs.', content: jsonBody({ type: 'array', items: importJob }) }
+paths['/api/imports/{id}'].get.responses['2XX'] = { description: 'Import job.', content: jsonBody(importJob) }
+for (const path of ['/api/imports/preview', '/api/imports/{id}/commit', '/api/migrations/preview', '/api/migrations/{id}/execute']) {
+  paths[path].post.responses[413] = { $ref: '#/components/responses/InvalidInput' }
+}
 const retryHeaders = { 'Retry-After': { $ref: '#/components/headers/Retry-After' } }
 const unavailable = { $ref: '#/components/responses/Unavailable' }
 const restError = description => ({ description, content: jsonBody({ $ref: '#/components/schemas/Error' }) })
@@ -187,12 +198,14 @@ paths['/api/issue-records/{id}/related'].get.responses['2XX'].description = 'Arr
 paths['/api/issue-records/search-ids'].get.responses['2XX'].description = 'Up to 20,000 matching IDs. The default limit is 5,000 and applies also to limits outside 1-20,000. Check truncated for more matches. There is no cursor.'
 paths['/api/loops/{id}/runs/{runId}/events'].get.responses['2XX'].description = 'Array of up to 1,000 events in sequence order. Pass the last seq as after for later events. There is no continuation flag.'
 paths['/api/events'].get.responses['2XX'].description = 'Up to 500 domain events per aggregate, oldest first (default 100). Pass X-Next-Cursor as cursor to continue.'
+paths['/api/notifications'].get.parameters = [{ name: 'skipUnreadCount', in: 'query', description: 'On a cursor page, omit unreadCount when true. Defaults to false.', schema: { type: 'boolean', default: false } }]
+paths['/api/notifications'].get.parameters.unshift({ name: 'cursor', in: 'query', description: 'Pass the previous page’s nextCursor to load the next page.', schema: { type: 'string' } })
 paths['/api/notifications'].get.responses = {
   200: { description: 'Use limit (default 100) and pass nextCursor as cursor. Browser sessions receive up to 500 notifications per page. Other callers receive up to 100.', ...objectBody({
     notifications: { type: 'array', items: { type: 'object', properties: {
       scheduleArchive: { type: 'boolean', description: 'True for a project update reminder archived by a schedule change. Returning to the previous schedule can restore it.' },
     } } },
-    unreadCount: { type: 'integer' }, nextCursor: { type: 'string' }, hasMore: { type: 'boolean' },
+    unreadCount: { type: 'integer', description: 'The count covers unread notifications across Inbox pages. A nonempty cursor with `skipUnreadCount=true` omits it. Browser requests for a specific `id` or `pendingDesktop=true` skip the count calculation and return zero when the field is present.' }, nextCursor: { type: 'string' }, hasMore: { type: 'boolean' },
   }) },
   503: unavailable, default: errorResponse,
 }

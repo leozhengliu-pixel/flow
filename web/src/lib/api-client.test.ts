@@ -31,6 +31,15 @@ describe('requestRetryingBusy', () => {
     expect(send.mock.calls[0][1]?.signal?.aborted).toBe(true)
   })
 
+  it.each(['/api/migrations/preview', '/api/imports/preview', '/api/migrations/job/execute'])('does not repeat a 413 from %s', async url => {
+    const send = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ error: 'Too large', code: 'INVALID_INPUT' }, { status: 413 }))
+    const result = request(url, { method: 'POST', body: new FormData() })
+    const rejected = expect(result).rejects.toMatchObject({ status: 413 })
+    await vi.advanceTimersByTimeAsync(5000)
+    await rejected
+    expect(send).toHaveBeenCalledOnce()
+  })
+
   it('retries the same GET cursor after the full 429 delay', async () => {
     const url = '/api/notifications?limit=50&cursor=next'
     const send = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'Retry-After': '590' } })).mockResolvedValueOnce(ok({ items: [2] }))

@@ -9,7 +9,7 @@ const account = {
   workspaces: [{ workspace: { id: 'workspace-1', urlKey: 'acme' } }],
 } as AccountBootstrap
 const authority = { viewerId: 'viewer-1', workspaceId: 'workspace-1', authzEpoch: '2', head: '17' }
-const manifestPath = '/api/sync/manifest?surface=local-store&mode=issues&workspaceId=workspace-1&counts=1'
+const manifestPath = '/api/sync/manifest?surface=local-store&mode=issues&workspaceId=workspace-1&counts=1&onStale=reset'
 const changesPath = '/api/sync/changes?surface=local-store&mode=issues&workspaceId=workspace-1&after=17&authzEpoch=2'
 const oversized = () => Response.json({
   ...authority, schema: 2, capabilities: ['local-store-issues-v1'], revision: '4:19', eventCursor: '13', issueCount: 513,
@@ -19,6 +19,17 @@ describe('local issue startup budget', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
+  })
+
+  it('reacquires a raced startup count before deciding whether to load issue pages', async () => {
+    vi.stubGlobal('indexedDB', {})
+    vi.spyOn(LocalStoreDB, 'openRetained').mockResolvedValue(undefined)
+    const fetch = vi.fn(async (_url: string) => oversized())
+      .mockResolvedValueOnce(Response.json({ resyncRequired: true }))
+    vi.stubGlobal('fetch', fetch)
+
+    await expect(loadLocalWorkspace(account, 'acme')).resolves.toBeUndefined()
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([manifestPath, manifestPath])
   })
 
   it('checks the manifest count before fetching any rows for an oversized workspace', async () => {

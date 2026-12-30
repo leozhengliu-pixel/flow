@@ -34,12 +34,19 @@ api=$(jq -c --arg mode "$mode" '
     + [ { name: "other packages", profile: "other", package: "others", shard: 0, shards: 0 } ]) }
 ' "$config")
 
-dialect=$(jq -c '
+dialect=$(jq -c --arg mode "$mode" '
+  # Queue long MySQL shards first on PRs and leave short ones for the last wave.
+  def priority:
+    if $mode != "plain" or .dialect != "mysql" then 0
+    elif .package == "./cmd/server" and (.shard == 11 or .shard == 17) then 1
+    elif .package == "./internal/store" and (.shard == 5 or .shard == 6) then 1
+    elif .package == "./cmd/server" and (.shard == 8 or .shard == 18) then 3
+    else 2 end;
   . as $config | { include: [ ("postgres", "mysql") as $dialect
       | ($config.dialect + $config[$dialect]) | to_entries[] | .key as $package | .value as $total
       | range(1; $total + 1) as $shard
       | { dialect: $dialect, package: $package, shard: $shard, shards: $total,
-          name: "\($dialect), \($package | ltrimstr("./")) \($shard)/\($total)" } ] }
+          name: "\($dialect), \($package | ltrimstr("./")) \($shard)/\($total)" } ] | sort_by(priority) }
 ' "$config")
 
 printf 'mode=%s\napi=%s\ndialect=%s\n' "$mode" "$api" "$dialect"

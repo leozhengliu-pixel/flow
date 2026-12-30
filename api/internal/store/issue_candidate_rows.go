@@ -69,7 +69,36 @@ func (s *SQLiteStore) searchIssueCandidateRows(ctx context.Context, workspace, p
 		preflight += ",json_group_array(output.rowid)"
 		headers = append(headers, &locators)
 	}
-	if err := tx.QueryRowContext(ctx, preflight+from, params...).Scan(headers...); err != nil {
+	var ids []string
+	var idBytes, reserved uint64
+	if s.dialect == "mysql" {
+		// Charge ordered IDs to the existing wire allowance in 64 KiB chunks.
+		rows, err := tx.QueryContext(ctx, prefix+"SELECT output.id,COALESCE("+length("output.list_data")+",0)"+from+order, append(params, orderArgs...)...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			var size int64
+			if err := rows.Scan(&id, &size); err != nil {
+				return err
+			}
+			idBytes += uint64(len(id)) + 64
+			if idBytes > reserved {
+				if err := wire.reserve(ctx, 64<<10); err != nil {
+					return err
+				}
+				reserved += 64 << 10
+			}
+			ids = append(ids, id)
+			count, listBytes = count+1, listBytes+size
+			maximumList, maximumID = max(maximumList, size), max(maximumID, int64(len(id)))
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+	} else if err := tx.QueryRowContext(ctx, preflight+from, params...).Scan(headers...); err != nil {
 		return err
 	}
 	if count < 0 || count > 500 || listBytes < 0 || maximumList < 0 || maximumID < 0 ||
@@ -84,7 +113,7 @@ func (s *SQLiteStore) searchIssueCandidateRows(ctx context.Context, workspace, p
 		return ErrMetadataWorkBudget
 	}
 	cost += uint64(maximumID) * uint64(count) * 8
-	if err := wire.reserve(ctx, cost); err != nil {
+	if err := wire.reserve(ctx, cost-reserved); err != nil {
 		return err
 	}
 	if err := held.reserve(ctx, uint64(count)*(uint64(reflect.TypeFor[domain.Issue]().Size())*4+512)+64<<10); err != nil {
@@ -102,6 +131,10 @@ func (s *SQLiteStore) searchIssueCandidateRows(ctx context.Context, workspace, p
 		// rowid IN (...) can otherwise scan the workspace index per query.
 		from = " FROM json_each(?) hits CROSS JOIN issue_records output NOT INDEXED ON output.rowid=hits.value WHERE output.workspace_key=?"
 		values = []any{maximumList, string(locators), workspace}
+	} else if s.dialect == "mysql" {
+		where, args := bindList("output.id", ids)
+		prefix, from = "", " FROM issue_records output WHERE output.workspace_key=? AND "+where
+		values = append([]any{maximumList, workspace}, args...)
 	} else {
 		// Prefix arguments (e.g. PostgreSQL's search CTE) precede this
 		// SELECT's size guard and the inner query parameters.
@@ -125,7 +158,8 @@ func (s *SQLiteStore) searchIssueCandidateRows(ctx context.Context, workspace, p
 			return err
 		}
 		transferred += row.listBytes
-		if int64(len(bodies)) >= count || row.listBytes < 0 || row.listBytes > maximumList || transferred > listBytes ||
+		if int64(len(bodies)) >= count || ids != nil && row.id != ids[len(bodies)] ||
+			row.listBytes < 0 || row.listBytes > maximumList || transferred > listBytes ||
 			int64(len(row.list)) != row.listBytes || int64(len(row.id)) > maximumID || row.dataBytes < 0 {
 			rows.Close()
 			return ErrConcurrentWrite

@@ -815,7 +815,7 @@ export interface EmailIntakeMessage {
 }
 export interface NotificationList {
   notifications: Notification[];
-  unreadCount: number;
+  unreadCount?: number;
   /** Paging (GET /api/notifications?limit=&cursor=). */
   nextCursor?: string;
   hasMore?: boolean;
@@ -2373,6 +2373,7 @@ export interface ImportJob {
   updatedAt: string;
   progress?: number;
   error?: string;
+  suggestedRows?: number;
   retryCount?: number;
   teamId?: UUID;
 }

@@ -114,7 +114,7 @@ function ImportExportPanel({ data, onReload }: ImportExportProps) {
     [data.importJobs, selected, answers],
   );
   const job = selected && (importJobs.find(item => item.id === selected.id) ?? selected);
-  const rowCount = job?.rowsTotal ?? job?.rows?.length ?? 0;
+  const rowCount = job?.rowsTotal ?? job?.rows?.length;
   const missingFields = Object.keys(mapping).filter(field => mapping[field] && !job?.headers.includes(mapping[field]));
   const withMissingFields = (fields: string[][]) => fields.concat(
     missingFields.filter(field => !fields.some(([key]) => key === field)).map(field => [field, field]),
@@ -285,7 +285,7 @@ function ImportExportPanel({ data, onReload }: ImportExportProps) {
               <div>
                 <strong>{job.filename}</strong>
                 <small>
-                  {t(`${rowCount} ${rowCount === 1 ? "row" : "rows"}`)} · {job.format.toUpperCase()}
+                  {rowCount != null && t(`${rowCount} ${rowCount === 1 ? "row" : "rows"}`) + " · "}{job.format.toUpperCase()}
                 </small>
               </div>
               {withMissingFields(
@@ -332,6 +332,7 @@ function ImportExportPanel({ data, onReload }: ImportExportProps) {
                   />
                 </label>
               ))}
+              {!job.rows && <small className="advanced-import-warnings">{t("Row checks are unavailable for saved imports.")}</small>}
               {warnings.length > 0 && (
                 <div className="advanced-import-warnings" role="status">
                   <strong>{t(warnings.length === 1 ? "{count} unmatched value" : "{count} unmatched values").replace("{count}", () => String(warnings.length))}</strong>
@@ -361,7 +362,7 @@ function ImportExportPanel({ data, onReload }: ImportExportProps) {
                   team && void commitImport(job.id, mapping, team.id)
                     .then(finishMapping).catch(error => toast.error(t(error.message)))
                 }
-              >{t(`Import ${rowCount} ${rowCount === 1 ? "issue" : "issues"}`)}</button>
+              >{t(rowCount == null ? "Import issues" : `Import ${rowCount} ${rowCount === 1 ? "issue" : "issues"}`)}</button>
             </div>
           )}
           {importJobs.filter((item, index) => index < 5 || item.status === "mapping").map((item) => (
@@ -384,6 +385,11 @@ function ImportExportPanel({ data, onReload }: ImportExportProps) {
                       ? t("Waiting for mapping")
                       : t(`${item.imported} imported${item.errors.length ? ` · ${item.errors.length} ${item.errors.length === 1 ? "warning" : "warnings"}` : ""}`)}
                 </small>
+                {item.status === "failed" && item.error && importSizeMessages.has(item.error) && (
+                  <small>{t(item.error === singleRowError && (item.rowsTotal ?? item.rows?.length) !== 1
+                    ? "This import exceeds the transaction limit. No issues were imported."
+                    : item.error)}</small>
+                )}
               </span>
               {item.status === "mapping" && item.userId === data.viewer.id && job?.id !== item.id && (
                 <button className="settings-action" onClick={() => editMapping(item)}>
@@ -495,6 +501,15 @@ function ImportExportPanel({ data, onReload }: ImportExportProps) {
   );
 }
 
+const singleRowError = "This row exceeds the transaction limit. Shorten the row and upload it again.";
+const importSizeMessages = new Set([
+  "This import exceeds the transaction limit. No issues were imported.",
+  "This import exceeds the transaction limit. No issues were imported. Upload a smaller file.",
+  "This import exceeds the transaction limit. Remove duplicates or correct skipped rows. Shorten long fields or split the file.",
+  singleRowError,
+  "These linked issues exceed the transaction limit. Upload a smaller, self-contained file.",
+]);
+
 function MigrationAssistant({
   data,
   onReload,
@@ -502,6 +517,7 @@ function MigrationAssistant({
   data: BootstrapData;
   onReload: () => Promise<void>;
 }) {
+  const { t } = useI18n();
   const [job, selectJob] = useState<MigrationJob | undefined>(
     data.migrationJobs?.[0],
   );
@@ -547,8 +563,8 @@ function MigrationAssistant({
       if (choice !== preview.current) return;
       toast.error(
         error instanceof Error
-          ? error.message
-          : "Could not read migration bundle",
+          ? t(error.message)
+          : t("Could not read migration bundle"),
       );
     } finally {
       setPending(count => count - 1);
@@ -598,7 +614,7 @@ function MigrationAssistant({
       setApiToken("");
       refreshAfterConfirmedWrite(onReload);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Migration failed");
+      toast.error(t(error instanceof Error ? error.message : "Migration failed"));
       refreshAfterConfirmedWrite(onReload);
     } finally {
       setBusy(false);

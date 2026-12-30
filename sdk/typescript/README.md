@@ -25,6 +25,10 @@ export const POST = webhooks.createFetchHandler() // or createNodeHandler() for 
 Documentation: [docs/sdk.md](../../docs/sdk.md). Example:
 [docs/examples/sdk-quickstart.ts](../../docs/examples/sdk-quickstart.ts).
 
+The generated SDK excludes internal routes, including Inbox pagination.
+The [Inbox page contract](../../docs/api.md#inbox-pages) describes when
+`skipUnreadCount` omits the count from a cursor response.
+
 ## List limits
 
 By default the server signals high list volume and continues serving pages.

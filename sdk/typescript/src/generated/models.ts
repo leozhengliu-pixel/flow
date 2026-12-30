@@ -1168,6 +1168,16 @@ export interface FileUploadInput {
   size: number
 }
 
+export interface ImportJobStatus {
+  id: string
+  status: string
+  error?: string
+  /** Input row count, including skipped rows. Can be present without `rows`. Omitted when zero. */
+  rowsTotal?: number
+  /** Older jobs may include an unverified estimate. Do not use it to choose a file size. */
+  suggestedRows?: number
+}
+
 /** Initiative is the workspace-level planning aggregate above projects. ProjectIDs intentionally stores stable project IDs; list progress and health are projections computed by the client from the associated projects. */
 export interface Initiative {
   /** creation through an application or Flow's agent */
