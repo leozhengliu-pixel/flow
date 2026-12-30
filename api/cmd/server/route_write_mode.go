@@ -70,6 +70,7 @@ type writeAdmission struct {
 	workspace, workspaceID string
 	target, actor          string
 	documentReadOnly       bool
+	missingComment         bool   // A visible issue no longer contains the deletion target.
 	documentID             string // Canonical identity behind a document alias.
 	epoch                  string // Policy epoch of the snapshot.
 	sessionCheck           store.DocumentSaveCheck
@@ -100,7 +101,10 @@ func (s *server) writeRetryRule(r *http.Request) *routeWriteRule {
 		return nil
 	}
 	_, pattern := mux.Handler(r)
-	if s.coordinator == nil && pattern != desktopAckPattern {
+	// Existing comments use the transaction-local discussion writer even
+	// on a single server. Creation and issue reactions keep their own paths.
+	if s.coordinator == nil && pattern != desktopAckPattern &&
+		!(routeWriteModes[pattern] == discussionWriteRule && strings.Contains(pattern, "/comments/{commentId}")) {
 		return nil
 	}
 	if (pattern == "POST /api/recent" || pattern == "POST /api/realtime/presence") && s.pointRoute(r) {

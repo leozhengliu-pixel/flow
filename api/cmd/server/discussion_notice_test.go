@@ -36,8 +36,7 @@ func discussionFixture(t *testing.T, sizes []discussionSize, large bool) (scaleP
 	t.Helper()
 	useProductionAggregateLookups(t)
 	cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
-	// writeRetryRule requires a coordinator for discussion writes. Exercise
-	// the same admitted writer for create, edit and resolve.
+	// Include a coordinator so creation uses the same writer as edits.
 	service := newDiscussionServer(t, cfg)
 	repo := service.store
 	host := httptest.NewServer(newTestHandler(t, service))

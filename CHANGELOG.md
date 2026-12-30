@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- On single-server installations, deleting or editing an issue comment now skips unrelated members’ notification settings and devices.
 - Issue lists no longer show extra issues when you combine a label filter with another condition or miss matching sub-issues when you turn on nesting.
 - Personal chat notifications retry when a newly saved review has yet to appear on the sending server.
 - Editing an issue with many subscribers can now create new Inbox notifications and their deliveries in batches.

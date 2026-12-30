@@ -64,6 +64,7 @@ func discussionWriteGrant(s *server, r *http.Request, admitted *writeAdmission) 
 	data = store.ProjectIssuePolicy(data)
 	data.Issues = issues
 	admitted.granted = data
+	admitted.missingComment = author == "" && len(parts) == 5 && r.Method == http.MethodDelete
 	return s.discussionWriteAllowed(data, r.Method, parts[3:], author), nil
 }
 
@@ -83,7 +84,9 @@ func (s *server) discussionWriteAllowed(data domain.Bootstrap, method string, ro
 		return canCommentIssue(data, issue, rank)
 	}
 	if author == "" {
-		return false
+		// Only a visible issue can answer a repeated deletion. The route
+		// returns the missing result after live session and epoch validation.
+		return method == http.MethodDelete && len(route) == 2
 	}
 	return method == http.MethodPut || rank >= issuePermissionRank("editor") || author == data.Viewer.ID
 }
@@ -104,6 +107,10 @@ func (s *server) discussionRoute(ordinary, handler http.HandlerFunc) http.Handle
 		admitted := writeAdmissionFrom(r.Context())
 		if admitted == nil || admitted.rule != discussionWriteRule {
 			ordinary(w, r)
+			return
+		}
+		if admitted.missingComment {
+			respondMutation(w, errNotFound, http.StatusOK, nil)
 			return
 		}
 		attempt := &discussionAttempt{admitted: admitted, previous: !isIssueRecordsRequest(r)}
