@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,13 +16,14 @@ import (
 func TestCommentDeletionOwnAndForeign(t *testing.T) {
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	repo := openScaleServerTestStore(t, config)
-	f := apiKeyScopeFixture(t, repo)
+	f := resourceAccessScaleFixture(t, repo)
+	team := f.data.Teams[0].ID
 	db := replayLimitDB(t, &scaleDatabase{config: config, repo: repo})
 	defer db.Close()
-	member, _ := resourceAccessScaleJoin(t, f, "Author", idgen.New("author-")+"@example.test", "member", "scope-public")
+	member, _ := resourceAccessScaleJoin(t, f, "Author", idgen.New("author-")+"@example.test", "member", team)
 	ws := f.data.Workspace.URLKey
 	issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
-		map[string]string{"title": "Discussion", "teamId": "scope-public"}, ws, http.StatusCreated)
+		map[string]string{"title": "Discussion", "teamId": team}, ws, http.StatusCreated)
 	for _, family := range []string{"issue-records", "issues"} {
 		t.Run(family, func(t *testing.T) {
 			url := f.host.URL + "/api/" + family + "/" + issue.ID + "/comments"
@@ -45,6 +48,7 @@ func TestCommentDeletionOwnAndForeign(t *testing.T) {
 			}
 			remove := func(id string, status int) {
 				t.Helper()
+				holds := commentAuthorityDiscussionHolds()
 				writer := false
 				ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
 					if strings.Contains(q, "_flowCollections") && strings.HasSuffix(q, " FROM workspace_states WHERE workspace_key=?") {
@@ -61,7 +65,7 @@ func TestCommentDeletionOwnAndForeign(t *testing.T) {
 				}
 				w := httptest.NewRecorder()
 				f.host.Config.Handler.ServeHTTP(w, r)
-				if w.Code != status || status == http.StatusNoContent && !writer {
+				if w.Code != status || status == http.StatusNoContent && !writer || commentAuthorityDiscussionHolds() != holds {
 					t.Fatalf("delete status=%d want=%d record writer=%t", w.Code, status, writer)
 				}
 			}
@@ -72,4 +76,62 @@ func TestCommentDeletionOwnAndForeign(t *testing.T) {
 			check(0, 0)
 		})
 	}
+	t.Run("notifications", func(t *testing.T) {
+		join := func() domain.User {
+			_, user := resourceAccessScaleJoin(t, f, "Morgan", idgen.New("reader-")+"@example.test", "member", team)
+			return user
+		}
+		a, b := join(), join()
+		url := f.host.URL + "/api/issue-records/" + issue.ID + "/comments"
+		root := authRequest[domain.Comment](t, member, http.MethodPost, url, map[string]string{"body": "Original"}, ws, http.StatusCreated)
+		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.discussion_readers", "", nil, func(data *domain.Bootstrap) error {
+			target, err := issueByID(data, issue.ID)
+			if err != nil {
+				return err
+			}
+			data.Users = append(data.Users, domain.User{ID: "erased", Deleted: true})
+			target.SubscriberIDs = []string{f.data.Viewer.ID, "erased"}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		read := func() map[string]int {
+			t.Helper()
+			counts := map[string]int{}
+			rows, err := db.Query("SELECT data FROM workspace_content_records WHERE workspace_key=? AND resource_id=? AND kind='notification'", ws, issue.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var raw []byte
+				var n domain.Notification
+				if err := rows.Scan(&raw); err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(raw, &n); err != nil {
+					t.Fatal(err)
+				}
+				counts[n.RecipientID+"/"+n.Category] += n.OccurrenceCount
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			return counts
+		}
+		want := read()
+		check := func(method, suffix string, body any, recipients ...string) {
+			t.Helper()
+			authRequest[domain.Comment](t, member, method, url+"/"+root.ID+suffix, body, ws, http.StatusOK)
+			for _, recipient := range recipients {
+				want[recipient]++
+			}
+			if got := read(); !maps.Equal(got, want) {
+				t.Fatalf("notification counts %v, want %v", got, want)
+			}
+		}
+		check(http.MethodPatch, "", map[string]string{"body": "Hello @Morgan"}, a.ID+"/mentions", b.ID+"/mentions")
+		check(http.MethodPatch, "", map[string]bool{"resolved": true}, a.ID+"/mentions", b.ID+"/mentions", f.data.Viewer.ID+"/comments")
+		check(http.MethodPost, "/reactions", map[string]string{"emoji": "like"})
+	})
 }
