@@ -2487,7 +2487,6 @@ dialect	./cmd/server	TestTrashRestoreKeepsCurrentProject
 dialect	./cmd/server	TestTrashRestoreParentRelations
 dialect	./cmd/server	TestTrashWindowBudgetDuringPeerLag
 dialect	./cmd/server	TestTriageAccumulatedCandidateOrder
-dialect	./cmd/server	TestTriageCandidateIndexMatchesScan
 dialect	./cmd/server	TestTriageCandidatesForLongTitles
 dialect	./cmd/server	TestTriageInstalledViewerFullWrite
 dialect	./cmd/server	TestTriageLargeGenerationGolden
@@ -5652,6 +5651,7 @@ race-nocover	./cmd/server	TestBackgroundColdWork
 race-nocover	./cmd/server	TestDefaultColdRouteTable
 race-nocover	./cmd/server	TestHotEntriesReachNoLegacyView
 race-nocover	./cmd/server	TestStoreWrapperHotBoundaries
+race-nocover	./cmd/server	TestTriageCandidateIndexMatchesScan
 race-nocover	./cmd/server	TestWriteChainHotBoundaries
 race-nocover	./internal/store	TestAggregatePublicationDifferential
 race-nocover	./internal/store	TestGenericJSONEquality
