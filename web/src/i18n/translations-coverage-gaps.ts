@@ -221,4 +221,8 @@ export const coverageGapsZhCN: Record<string, string> = {
   "Title cannot be empty": "标题不能为空",
   "Instructions cannot be empty": "指令不能为空",
   "No changes to save": "没有需要保存的更改",
+  "Group created. The original label was kept.": "分组已创建，原标签已保留。",
+  "Label created. The original group was kept.": "标签已创建，原分组已保留。",
+  "Connector still needs authorization in the original workspace.": "该连接器仍需在原工作区中授权。",
+  "Team skill created. Your personal skill was kept.": "团队技能已创建，你的个人技能已保留。",
 }

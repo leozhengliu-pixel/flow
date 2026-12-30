@@ -217,6 +217,25 @@ describe('personal settings workflows', () => {
     expect(api.finishPasskeyRegistration).toHaveBeenCalledWith({registrationId:'registration-one',name:'Passkey',credential:{id:'credential-one',type:'public-key',rawId:'-_8',response:{clientDataJSON:'AQID',attestationObject:'BAU',transports:['internal']}}})
   })
 
+  it('checks the session when the passkey prompt finishes', async () => {
+    class Credential {
+      id = 'test'
+      type = 'public-key'
+      rawId = new ArrayBuffer(1)
+      response = { clientDataJSON: new ArrayBuffer(1), attestationObject: new ArrayBuffer(1) }
+    }
+    vi.stubGlobal('PublicKeyCredential', Credential)
+    vi.stubGlobal('isSecureContext', true)
+    const create = vi.fn(async () => { clearSessionCaches(viewer.id); return new Credential() })
+    Object.defineProperty(navigator, 'credentials', { configurable: true, value: { create } })
+    api.finishPasskeyRegistration.mockResolvedValue({ id: 'test', name: 'Passkey', createdAt: '2026-09-01T00:00:00Z' })
+    api.beginPasskeyRegistration.mockResolvedValue({ registrationId: 'test', options: { challenge: 'AQ', user: { id: 'Ag' } } })
+    render(<I18nProvider><PersonalSettings {...props('account-security')}/></I18nProvider>)
+    await userEvent.click(await screen.findByRole('button', { name: 'New passkey' }))
+    expect(create).toHaveBeenCalledOnce()
+    expect(api.finishPasskeyRegistration).not.toHaveBeenCalled()
+  })
+
   it('does not save a cancelled passkey enrollment and permits retry', async () => {
     const user = userEvent.setup()
     vi.stubGlobal('PublicKeyCredential', class {})

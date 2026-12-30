@@ -481,8 +481,9 @@ func caseSource(t *testing.T, f scaleIssueUpdateFixture, owner domain.User, key 
 // Keep each operation independently selectable by the CI shards.
 func agentSessionLifecycleGolden(t *testing.T, operation string) {
 	f := scaleIssueUpdateSetup(t)
+	// The matrix starts with the native owner session, including both source modes.
 	for _, shape := range []string{
-		"native", "first-missing-message", "first-finished-message", "duplicate-message", "deleted-first",
+		"first-missing-message", "first-finished-message", "duplicate-message", "deleted-first",
 		"foreign-owner-first", "empty-id", "nul-id", "empty-messages", "nil-messages",
 		"foreign-workspace", "cancel-before", "cancel-persist",
 	} {

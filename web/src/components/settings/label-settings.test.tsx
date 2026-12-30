@@ -1,3 +1,5 @@
+import { toast } from '@/lib/toast'
+import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { loadStyleRules, testLocalizedStyle } from '@/test/localized-styles'
 import { visibilitySelectors } from '@/test/visibility-selectors'
 import { simulateMenuExit } from '@/test/menu-exit'
@@ -13,7 +15,10 @@ import type { BootstrapData, LabelResourceType } from '@/types/flow'
 import { DomainLabelsSettings } from './domain-settings'
 import { canMergeLabels, labelGridTemplate, matchesLabelFilters, mergeTarget, visibleLabelColumns } from './label-settings-model'
 
-vi.mock('@/lib/api', async original => ({ ...await original<typeof import('@/lib/api')>(), mergeLabels: vi.fn(), updateWorkspaceLabel: vi.fn() }))
+const conversions = vi.hoisted(() => ({
+  createLabelGroup: vi.fn(), createWorkspaceLabel: vi.fn(), deleteLabelGroup: vi.fn(), deleteWorkspaceLabel: vi.fn(),
+}))
+vi.mock('@/lib/api', async original => ({ ...await original<typeof import('@/lib/api')>(), ...conversions, mergeLabels: vi.fn(), updateWorkspaceLabel: vi.fn() }))
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 beforeEach(() => { vi.clearAllMocks(); localStorage.clear(); localStorage.setItem('flow:locale', 'en-US') })
 
@@ -127,6 +132,32 @@ describe('label settings structure', () => {
 })
 
 describe('label row menus', () => {
+  it.each([
+    ['label', 'sign-out'], ['group', 'sign-out'], ['label', 'workspace switch'], ['group', 'workspace switch'],
+  ])('checks conversion of a %s after a %s', async (source, change) => {
+    const original = location.href
+    const item = { id: 'entry', name: 'Strategy', color: '#123456', resourceType: 'initiative', issueCount: 0 }
+    const label = source === 'label'
+    const create = label ? conversions.createLabelGroup : conversions.createWorkspaceLabel
+    create.mockImplementationOnce(async () => {
+      if (change === 'sign-out') clearSessionCaches()
+      else history.replaceState(null, '', '/other/inbox')
+      return { ...item, id: 'new' }
+    })
+    page('initiative', (label ? { labels: [item] } : { labelGroups: [item] }) as never)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Open Strategy menu' }))
+    await user.click(await screen.findByRole('menuitem', { name: label ? 'Convert to label group' : 'Convert to label' }))
+    history.replaceState(null, '', original)
+    expect(create).toHaveBeenCalledOnce()
+    expect(label ? conversions.deleteWorkspaceLabel : conversions.deleteLabelGroup).not.toHaveBeenCalled()
+    expect(toast.success).not.toHaveBeenCalled()
+    if (change === 'sign-out') expect(toast.error).not.toHaveBeenCalled()
+    else expect(toast.error).toHaveBeenCalledWith(label
+      ? 'Group created. The original label was kept.'
+      : 'Label created. The original group was kept.')
+  })
+
   it('offers Convert to label group for an unused label and hides View labeled', async () => {
     page('initiative', { labels: [{ id: 'l1', name: 'Strategy', color: '#123456', resourceType: 'initiative', issueCount: 0 }] } as never)
     await userEvent.setup().click(screen.getByRole('button', { name: 'Open Strategy menu' }))

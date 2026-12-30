@@ -59,8 +59,8 @@ func TestFullWriteSearchFindability(t *testing.T) {
 	if f.dialect == "mysql" && (updates != 4 || inserts != 1) {
 		t.Errorf("project updates=%d inserts=%d", updates, inserts)
 	}
-	selection, value := f.metadataTermSelection("Kestrel01")
-	rows, err := f.db.QueryContext(ctx, selection, key, "projects", value)
+	selection, values := f.metadataTermSelection("Kestrel01")
+	rows, err := f.db.QueryContext(ctx, selection, append([]any{key, "projects"}, values...)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,8 +327,8 @@ func TestFullWriteMySQLSearchPrune(t *testing.T) {
 			if !locked {
 				t.Error("expected a locking search read for the pruned project")
 			}
-			selection, value := f.metadataTermSelection("Kestrel01")
-			ids, err := queryStrings(ctx, f.db, selection, key, "projects", value)
+			selection, values := f.metadataTermSelection("Kestrel01")
+			ids, err := queryStrings(ctx, f.db, selection, append([]any{key, "projects"}, values...)...)
 			if err != nil || len(ids) != 1 || ids[0] != "prune" {
 				t.Fatalf("committed project hits=%v: %v", ids, err)
 			}

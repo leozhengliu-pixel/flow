@@ -19,7 +19,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    7, waitResources.reason: 21, waitSettings.reason: 37,
+		waitEvents.reason:    6, waitResources.reason: 21, waitSettings.reason: 37,
 		waitAccount.reason: 4, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
@@ -66,6 +66,7 @@ func TestRouteReadModeGuard(t *testing.T) {
 	for _, path := range []string{
 		// These paths admit only the exact session forms exercised below.
 		// Each handler releases the SQL snapshot before its live access check.
+		"sync/records",
 		"documents/{id}/comments",
 		"documents/{id}/history",
 		"documents/{id}/history/{revisionId}",
@@ -166,7 +167,7 @@ func TestRouteReadModeVariants(t *testing.T) {
 		"GET /api/issue-records", "GET /api/issue-records/groups", "GET /api/issue-records/{id}",
 		"GET /api/issue-records/{id}/history", "GET /api/issue-records/bootstrap", "GET /api/issue-records/custom",
 		"GET /api/initiatives", "GET /api/teams", "GET /api/users", "GET /api/workflow-states", "GET /api/issue-labels",
-		"GET /api/sync/manifest", "GET /api/sync/changes", "GET /api/documents", "GET /api/labels", "GET /api/search", "GET /api/bootstrap",
+		"GET /api/sync/manifest", "GET /api/sync/records", "GET /api/sync/changes", "GET /api/documents", "GET /api/labels", "GET /api/search", "GET /api/bootstrap",
 	} {
 		mux.Handle(pattern, http.NotFoundHandler())
 	}
@@ -458,6 +459,11 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/resource-preferences?extra=1", installedWait},
 		{"/api/workspace/preferences", snapshotOnly},
 		{"/api/workspace/preferences?x=1", installedWait},
+		{"/api/sync/records?surface=local-store&mode=issues&workspaceId=ws&kind=issues&authzEpoch=rjg%3A1&revision=2%3A3&onStale=reset&limit=100", snapshotOnly},
+		{"/api/sync/records?surface=local-store&mode=issues&workspaceId=ws&kind=issues&authzEpoch=rjg%3A1&revision=2%3A3&onStale=reset&limit=100&cursor=ABC-123_", snapshotOnly},
+		{"/api/sync/records?surface=local-store&mode=issues&workspaceId=ws&kind=issues&authzEpoch=rjg%3A1&revision=2%3A3&onStale=reset&limit=100&limit=1", installedWait},
+		{"/api/sync/records?surface=local-store&mode=issues&workspaceId=ws&kind=issues&authzEpoch=rjg%3A1&revision=2%3A3&limit=100", installedWait},
+		{"/api/sync/records?surface=resource-window&kind=projects", installedWait},
 		{"/api/sync/changes?surface=local-store&mode=issues&workspaceId=ws&after=0&authzEpoch=rjg%3A1", snapshotOnly},
 		{"/api/sync/changes?surface=local-store&mode=issues&workspaceId=ws&after=0&authzEpoch=old", snapshotOnly},
 		{"/api/sync/changes?surface=local-store&mode=issues&workspaceId=ws&after=0", installedWait},

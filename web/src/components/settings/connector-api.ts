@@ -48,10 +48,10 @@ export const connectConnector = (id: string) =>
   request<ConnectorConnectResult>(`/api/application-policies/${encodeURIComponent(id)}/connect`, jsonRequest("POST", {}));
 
 /** Starts the connector's OAuth authorization in this tab. */
-export async function authorizeConnector(id: string) {
+export async function authorizeConnector(id: string, isCurrent: () => boolean) {
   const result = await request<{ authorizationURL: string }>(
     `/api/application-policies/${encodeURIComponent(id)}/oauth/start`,
     jsonRequest("POST", {}),
   );
-  window.location.assign(result.authorizationURL);
+  if (isCurrent()) window.location.assign(result.authorizationURL);
 }

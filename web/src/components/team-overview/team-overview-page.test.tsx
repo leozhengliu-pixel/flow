@@ -1,7 +1,7 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { VirtuosoMockContext } from 'react-virtuoso'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
 import { translateToChinese } from '@/i18n/translate'
@@ -29,6 +29,7 @@ vi.mock('@/lib/api', async importOriginal => ({
 }))
 
 import { TeamOverviewPage } from './team-overview-page'
+import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { ApiError } from '@/lib/api-client'
 import { toast } from '@/lib/toast'
 
@@ -282,6 +283,19 @@ describe('team overview', () => {
       expect(within(menu).getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Copy link', 'Unpin', 'Edit', 'Delete']);
     });
 
+    it('checks the session before pinning a new team document', async () => {
+      const user = userEvent.setup()
+      api.createDocument.mockImplementationOnce(async () => {
+        clearSessionCaches(viewer.id)
+        return document
+      })
+      renderOverview({ documents: [] })
+      await user.click(await screen.findByRole('button', { name: 'Add resources' }))
+      await user.click(await screen.findByRole('menuitem', { name: 'New document' }))
+      expect(api.createDocument).toHaveBeenCalledOnce()
+      expect(api.pinTeamResource).not.toHaveBeenCalled()
+    })
+
     it('creates an untitled document when adding a new pinned document', async () => {
       const user = userEvent.setup();
       api.createDocument.mockResolvedValue({ ...document, id: 'doc-new', slugId: 'untitled-1', title: '' });
@@ -395,6 +409,43 @@ describe('team overview', () => {
         'member',
       ),
     )
+  })
+
+  it.each(['sign-out', 'workspace switch', 'last failure'])('handles team membership batches after a %s', async change => {
+    window.history.replaceState(null, '', '/workspace/settings')
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => 0)
+    onTestFinished(() => { error.mockRestore() })
+    const reload = vi.fn().mockResolvedValue(undefined)
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    const user = userEvent.setup()
+    const candidates = Array.from({ length: change === 'last failure' ? 5 : 6 }, (_, i) => ({ ...teammate, id: 'candidate-' + i, displayName: 'Candidate ' + i }))
+    const users = [viewer, ...candidates]
+    api.setTeamMembership.mockImplementation(async () => {
+      if (api.setTeamMembership.mock.calls.length !== 5) return
+      await pending
+      if (change === 'last failure') throw new Error('Member not added')
+    })
+    const view = renderPage('members', { users, members: users.map(person => ({ user: person, role: 'member', status: 'active', joinedAt: '' })) }, reload)
+    await user.click(screen.getByRole('button', { name: 'Add a member' }))
+    const dialog = screen.getByRole('dialog', { name: 'Add members to Test team' })
+    await user.click(within(dialog).getByRole('button', { name: 'Select members' }))
+    for (const candidate of candidates) await user.click(screen.getByRole('menuitemcheckbox', { name: candidate.displayName }))
+    await user.keyboard('{Escape}')
+    await user.click(within(dialog).getByRole('button', { name: 'Add members' }))
+    expect(api.setTeamMembership).toHaveBeenCalledTimes(5)
+    if (change === 'sign-out') clearSessionCaches(viewer.id)
+    else {
+      view.unmount()
+      window.history.replaceState(null, '', '/other/inbox')
+    }
+    await act(async () => { finish(); await pending })
+    expect(api.setTeamMembership.mock.calls.map(([key, , id]) => [key, id])).toEqual(
+      candidates.slice(0, change === 'sign-out' ? 5 : candidates.length).map(person => ['workspace', person.id]),
+    )
+    if (change === 'last failure') expect(error).toHaveBeenCalledWith('Member not added')
+    else expect(error).not.toHaveBeenCalled()
+    expect(reload).toHaveBeenCalledTimes(change === 'sign-out' ? 0 : 1)
   })
 
   it('retries only failed member additions while reconciliation is pending', async () => {

@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- On MySQL, search finds text with a single letter or digit between spaces or punctuation, such as “UTF-8”, “don’t”, “v2.0” or “add a button”.
+- Team member batches and confirmed app access revocations continue in the original workspace when you switch workspaces. Signing out or changing accounts stops the next request. If you switch workspaces while moving a skill or converting a label or group, Flow tells you when it kept the original alongside the new copy.
+- Flow checks the session and workspace between steps when uploading review attachments, pinning a new team document, changing email or automation settings, setting up or reconnecting a connector, or registering or verifying a passkey.
+- Signing out stops queued issue edits, status moves and follow-up writes for document links, loop drafts, connection setup and replies. Discard all keeps loop deletions in the original workspace.
 - Issue lists no longer show extra issues when you combine a label filter with another condition or miss matching sub-issues when you turn on nesting.
 - Personal chat notifications retry when a newly saved review has yet to appear on the sending server.
 - Editing an issue with many subscribers can now create new Inbox notifications and their deliveries in batches.

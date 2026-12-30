@@ -5283,7 +5283,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   };
   const updateIssueFromPage = async (id: string, input: IssueUpdateInput, record?: Issue) => {
     if (isIssueChoice(input)) return (await writeChoices([id], input))[0];
-    const issue = record ?? data?.issues.find((item) => item.id === id) ?? (data?.issueCollectionPaged ? await fetchIssueRecord(id) : undefined);
+    const session = currentWriteSession();
+    const issue = record ?? data?.issues.find((item) => item.id === id) ?? (data?.issueCollectionPaged ? await fetchIssueRecord(id, session, data.workspace.urlKey) : undefined);
+    session.throwIfAborted();
     if (!issue) throw new Error("Issue not found");
     return updateIssueById(issue, input);
   };

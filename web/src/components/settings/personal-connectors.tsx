@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { FlowGlyph } from "@/components/ui/menu-glyphs";
 import { FlowDropdownMenuContent, FlowMenuItem, FlowMenuRowContent, FlowMenuSeparator } from "@/components/ui/row-context-menu";
 import { useOptionalTranslate } from "@/i18n/i18n";
-import { request } from "@/lib/api-client";
+import { captureWriteScope, currentWriteSession, request } from "@/lib/api-client";
 import { toast } from "@/lib/toast";
 
 import {
@@ -88,12 +88,16 @@ export function PersonalConnectorSettings({ viewerId, requireApproval = false }:
   };
 
   const reconnect = async (item: ConnectorPolicy) => {
+    const session = currentWriteSession();
     const pending = toast.loading(t("Connecting to MCP server…"));
     try {
+      const isCurrent = captureWriteScope();
       const result = await connectConnector(item.id);
+      if (session.aborted) return toast.dismiss(pending);
       if (result.authorizationRequired) {
         toast.dismiss(pending);
-        await authorizeConnector(item.id);
+        if (isCurrent()) await authorizeConnector(item.id, isCurrent);
+        if (!session.aborted && !isCurrent()) toast.error(t("Connector still needs authorization in the original workspace."));
         return;
       }
       if (!result.connected) {
@@ -104,8 +108,9 @@ export function PersonalConnectorSettings({ viewerId, requireApproval = false }:
         id: pending,
         description: <span data-i18n-ignore>{connectorLabel(result.policy ?? item)}</span>,
       });
-      refreshAfterConfirmedWrite(reload);
+      if (isCurrent()) refreshAfterConfirmedWrite(reload);
     } catch (reason) {
+      if (session.aborted) return toast.dismiss(pending);
       toast.error(reason instanceof Error ? reason.message : t("Could not reconnect MCP connector"), { id: pending });
     }
   };

@@ -1,4 +1,4 @@
-import { ApiError, request } from './api-client'
+import { ApiError, currentWriteSession, request } from './api-client'
 import type { User } from '@/types/flow'
 function apiRequest<T>(path: string, workspace: string, options: RequestInit = {}): Promise<T> {
   return request<T>(path, { ...options, headers: { 'Content-Type': 'application/json', 'X-Workspace-Key': workspace, ...options.headers } })
@@ -44,14 +44,17 @@ export const deleteApplicationActivity = (workspace: string, task: ApplicationTa
 export const archiveApplicationTask = (workspace: string, taskId: string) => apiRequest<{ session: ApplicationTask; archived: boolean; alreadyArchived: boolean; stopped: boolean; previousStatus: string }>(`/api/agent-tasks/${encodeURIComponent(taskId)}/archive`, workspace, { method: 'POST', body: '{}' })
 export const reactApplicationTask =(workspace: string, task: ApplicationTask, activityId: string, emoji: string, enabled: boolean) => apiRequest<ApplicationTask>(`/api/agent-tasks/${encodeURIComponent(task.id)}/activities`, workspace, { method: 'POST', body: JSON.stringify({ expectedVersion: task.version, type: 'feedback', activityId, body: emoji, enabled }) })
 export async function replyApplicationTask(workspace: string, task: ApplicationTask, type: 'prompt' | 'canceled' | 'retry', body: string, approve?: boolean): Promise<ApplicationTask> {
+  const session = currentWriteSession()
   const send = (version: number) => apiRequest<ApplicationTask>(`/api/agent-tasks/${encodeURIComponent(task.id)}/activities`, workspace, { method: 'POST', body: JSON.stringify({ expectedVersion: version, type, body, approve }) })
   try { return await send(task.version) }
   catch (error) {
     if (!(error instanceof ApiError) || error.status !== 409 || approve !== undefined || task.pendingTool || type === 'retry') throw error
-    const next = await getApplicationTask(workspace, task.id, String(task.version).padStart(20, '0'))
+    session.throwIfAborted()
+    const next = await getApplicationTask(workspace, task.id, String(task.version).padStart(20, '0'), session)
     // Streaming may advance the version while the person presses Send. Never
     // retry across somebody else's prompt, approval, cancellation or result.
     if (!next.activities.length || next.activities.length === 100 || next.activities.some(activity => !['thought', 'output', 'action'].includes(activity.type)) || next.session.pendingTool) throw error
+    session.throwIfAborted()
     return send(next.session.version)
   }
 }

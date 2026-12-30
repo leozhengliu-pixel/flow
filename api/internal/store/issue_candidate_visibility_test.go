@@ -78,12 +78,12 @@ func checkCandidateBranches(t *testing.T, s *SQLiteStore, q IssueRecordQuery, wo
 			group = true
 			continue
 		case s.dialect == "mysql" && utf8.RuneCountInString(word) >= 2:
-			matches++
-			phrase := mysqlBooleanPhrase(word)
-			if !slices.Contains(args, any(phrase)) {
-				t.Errorf("missing separate MATCH parameter for %q", word)
+			match, values := mysqlTextMatch(word)
+			matches += strings.Count(match, "MATCH(s.content)")
+			if !slices.Contains(args, values[0]) {
+				t.Errorf("missing separate parameter for %q", word)
 			}
-			if !strings.HasPrefix(phrase, "+") {
+			if match == mysqlMetadataTermMatch && !strings.HasPrefix(values[0].(string), "+") {
 				group = true
 				branches++
 				continue
