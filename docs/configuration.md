@@ -822,7 +822,7 @@ structured logging.
 | `FLOW_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error`. |
 | `FLOW_LOG_FORMAT` | `text` | `text` for human-readable logs or `json` for log collectors. |
 | `FLOW_SLOW_MUTATION_MS` | `500` | Log a `slow workspace mutation` warning with stage timings (lock wait, clone, load, mutate, persist, publish) when a workspace write, or the time it holds the workspace lock, exceeds this many milliseconds. `0` disables it. |
-| `FLOW_COLD_SLOTS` | One per GiB, from 1 to 4 | Concurrent COLD facades per replica, each with its own decoded workspace. The 3 GiB target defaults to three slots. See the [MySQL slot control](bounded-metadata-performance.md#mysql-cold-slots). |
+| `FLOW_COLD_SLOTS` | One per GiB, from 1 to 4 | Concurrent COLD facades per replica, each with its own decoded workspace. The 3 GiB target defaults to three slots. |
 | `FLOW_COLD_PROJECTION_CONCURRENCY` | One per 512 MiB, from 2 to 8 | Concurrent COLD projections per replica. The 3 GiB target defaults to six slots. |
 
 Every HTTP request receives an `X-Request-ID` response header. Flow echoes a
@@ -2176,7 +2176,7 @@ values keep the row's action.
 For each committed bulk issue edit, a loop can start for up to 25 matching
 issues, subject to the usual run limits. With more matches, that loop starts
 no runs for the batch. Its history shows one skipped entry with the count.
-See [bulk issue edits](verification/loops-api-contract.md#bulk-issue-edits)
+See [bulk issue edits](loops-api.md#bulk-issue-edits)
 for matching rules and delivery limits.
 
 Loop runs are stored in their own tables (`loop_run_records` for each run's
