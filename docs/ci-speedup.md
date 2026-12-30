@@ -43,7 +43,7 @@ The slowest completed test observations were these.
 
 The SQLite race plan uses 58 server shards with a predicted maximum of
 2,094.1 seconds and 24 store shards with a predicted maximum of 2,059.3 seconds.
-Pull requests use 10 server and 5 store shards with separate weights.
+Pull requests use 10 server and 5 store shards, balanced with the same times.
 PostgreSQL uses 12 server shards and MySQL uses 18. Both use 6 store shards
 for the full selection.
 

@@ -20,9 +20,7 @@
 #
 # scripts/ci/go-test-timings.json holds measured seconds per top-level test and
 # package ({"./cmd/server": {"TestName": 1.23, ...}}; GO_TEST_TIMINGS points at
-# another file). Plain runs keep their own baseline in go-test-timings-plain.json
-# so refreshing race times leaves pull request assignments unchanged.
-# The dialect file groups packages by SHARD_SCOPE. Its optional
+# another file). The dialect file groups packages by SHARD_SCOPE. Its optional
 # firstShardSeconds records extra tests CI runs on shard 1 before the suite.
 # The tests listed there are packed greedily, longest first, each
 # onto the shard with the least predicted time so far (ties go to the lowest
@@ -58,9 +56,6 @@ set -euo pipefail
 
 MAX_PATTERN_BYTES=100000
 timings_file=${GO_TEST_TIMINGS:-$(dirname "$0")/go-test-timings.json}
-if [ "${SHARD_SCOPE:-}" = plain ] && [ -z "${GO_TEST_TIMINGS:-}" ]; then
-  timings_file=$(dirname "$0")/go-test-timings-plain.json
-fi
 known_file=${KNOWN_FAILING:-$(dirname "$0")/known-failing-tests.txt}
 selections_file=$(dirname "$0")/go-test-selections.tsv
 nightly_file=$(dirname "$0")/nightly-tests.tsv
