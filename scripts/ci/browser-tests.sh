@@ -5,7 +5,8 @@
 #
 # Playwright runs one test at a time in each copy, because the tests of a copy
 # share one server and database. The second copy has its own ports, database,
-# development-server cache, log, and output. Fails when either copy fails.
+# development-server cache, log, and output. The first machine then runs the
+# tests with response-time limits alone. Fails when any of these runs fails.
 set -euo pipefail
 
 machine=${1:?usage: browser-tests.sh MACHINE MACHINES}
@@ -32,5 +33,11 @@ wait "$pid" || other=$?
 echo "::group::Second copy"
 cat "$second/output.log"
 echo "::endgroup::"
-echo "First copy: exit $first. Second copy: exit $other."
-[ "$first" = 0 ] && [ "$other" = 0 ]
+
+timed=0
+if [ "$machine" = 1 ]; then
+  PLAYWRIGHT_HTML_OUTPUT_DIR=$second/timed-report \
+    npm run test:e2e -- --test-list="$second/timed.txt" --output="$second/timed-results" || timed=$?
+fi
+echo "First copy: exit $first. Second copy: exit $other. Timed tests: exit $timed."
+[ "$first" = 0 ] && [ "$other" = 0 ] && [ "$timed" = 0 ]
