@@ -19,6 +19,7 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
+	"flow/api/internal/store"
 	"flow/api/internal/telemetry"
 )
 
@@ -73,9 +74,12 @@ func startBrowserInstall(t *testing.T, peer *server, key string) func() {
 		t.Fatal(err)
 	}
 	started, release := make(chan struct{}), make(chan struct{})
-	load := peer.startPeerRefresh(key, func(ctx context.Context, workspace string) error {
+	load := peer.startPeerRefresh(key, func(_ context.Context, workspace string) error {
 		close(started)
 		<-release
+		// Start the reload budget after the test releases the installer.
+		ctx, cancel := context.WithTimeout(store.WithPeerInstall(peer.workerContext()), workspaceReloadTimeout)
+		defer cancel()
 		return peer.store.ReloadPeerWorkspace(ctx, workspace)
 	})
 	select {

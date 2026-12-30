@@ -669,6 +669,9 @@ jobs:
         with:
           sparse-checkout: scripts/ci
 
+      - name: Test the planning scripts
+        run: node --test scripts/ci/*.test.mjs
+
       - name: Build the test matrices
         id: plan
         env:

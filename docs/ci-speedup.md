@@ -41,13 +41,11 @@ The slowest completed test observations were these.
 | `./cmd/server` | `TestTriageSuggestionListReorderBulkReloadedDifferential` | 829.09 |
 | `./internal/store` | `TestAggregatePublicationDifferential` | 827.94 |
 
-The refreshed `scripts/ci/go-test-timings.json` uses the median of the newest
-three timing artifacts. The active SQLite plans now pack to 67,710 seconds for
-`./cmd/server` and 28,547 seconds for `./internal/store`. The selected plans
-use 28 server shards with a predicted maximum of 2,419 seconds and 14 store
-shards with a predicted maximum of 2,039 seconds. PostgreSQL and MySQL use 12
-server shards at 1,621 seconds maximum and 4 store shards at 1,283 seconds
-maximum.
+The SQLite race plan uses 58 server shards with a predicted maximum of
+2,094.1 seconds and 24 store shards with a predicted maximum of 2,059.3 seconds.
+Pull requests use 10 server and 5 store shards, balanced with the same times.
+PostgreSQL uses 12 server shards and MySQL uses 18. Both use 6 store shards
+for the full selection.
 
 Every SQLite API shard keeps the complete active test list, including all Scale
 differentials. On main, each shard runs its differential subset from a

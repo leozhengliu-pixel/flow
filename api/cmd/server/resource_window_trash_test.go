@@ -40,7 +40,6 @@ func TestResourceWindowTrashPages(t *testing.T) {
 	member, author := join("member", b)
 	guest, visitor := join("guest", a)
 	key := scaleKey(t, f, []string{"read"}, []string{a})
-	scaleWarmCredential(t, repo, ws, key)
 	at := time.Now().UTC().Truncate(time.Second)
 	title := strings.Repeat("t", 1024)
 	var want [2][]string
@@ -70,6 +69,10 @@ func TestResourceWindowTrashPages(t *testing.T) {
 		{"private team", other, "", want[1]}, {"team key", nil, key, want[0]},
 	} {
 		t.Run(reader.name, func(t *testing.T) {
+			// Settle the key-use revision just before opening its first cursor.
+			if reader.token != "" {
+				scaleWarmCredential(t, repo, ws, reader.token)
+			}
 			const path = "/api/resource-windows/trash?limit=100&maxBytes=196608&cursor="
 			cursor, revision, seen := "", "", 0
 			for {

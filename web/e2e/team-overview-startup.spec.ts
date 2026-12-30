@@ -23,7 +23,10 @@ test('opens team Documents without waiting for the Loops page module', async ({ 
   const tabs = page.getByRole('navigation', { name: 'Team views' })
   try {
     await page.goto(`${teamPath}/overview`)
-    await tabs.getByRole('link', { name: 'Documents', exact: true }).click({ timeout: 5000 })
+    // The Loops module stays held back, so a slow first page load only needs time.
+    const documents = tabs.getByRole('link', { name: 'Documents', exact: true })
+    await expect(documents).toBeVisible({ timeout: 20_000 })
+    await documents.click()
     await expect(page).toHaveURL(`${teamPath}/documents`)
     await expect(page.locator('.team-documents').getByText(title, { exact: true })).toBeVisible()
 

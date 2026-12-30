@@ -151,6 +151,9 @@ func (w *lookupWorkspace) measure(t *testing.T, f *SQLiteStore, grants int, anal
 		if f.dialect == "mysql" && w.size == 20000 && w.children == 1 {
 			requireIndexLookup(t, f, statements[0], values, "child", "issue_records_parent_idx", "parent_id", "parent.id")
 		}
+		if raceDetector {
+			return // Speed means nothing here, and sampling it takes over ten minutes.
+		}
 		control := ""
 		if kind == "count" && grants == 1 && f.dialect != "sqlite" {
 			// Same table, alias and keys. Compare a known parent with a

@@ -29,9 +29,9 @@
 # Only runnable tests take part in the packing. Each counts for at least
 # 50 ms so near-instant tests still spread out across shards.
 #
-# A test missing from the file (new since the last refresh) goes to the shard
-# given by a hash of its name, which depends on that name alone. Without timings
-# for the package every test is placed that way. Refresh the file with
+# Race plans allow for job overhead and pack tests without a time at the
+# package's average for newly timed tests (racePlan in go-test-shards.json).
+# Other modes place missing tests by a hash of the name. Refresh the file with
 # update-go-test-timings.sh. Needs jq when a timings file exists.
 # The shard counts per mode live in scripts/ci/go-test-shards.json; the CI
 # workflow builds its matrices and its partition checks from that file.
@@ -180,11 +180,12 @@ timings_key() {
   esac
 }
 
-# Write the package's timings to $work/weights as "<name> <milliseconds>" lines,
-# longest first and by name among equals. The file is empty without timings.
+# Write "<name> <milliseconds> [estimated]" to $work/weights,
+# longest first and by name among equals.
 load_weights() {
-  local package=$1 key scope=${SHARD_SCOPE:-}
+  local package=$1 key scope=${SHARD_SCOPE:-} estimate=0 plan
   first_shard_ms=0
+  overhead_ms=0
   : > "$work/alone"
   if [ -n "$scope" ]; then
     selected_tests "$scope-alone" "$package" > "$work/reserved"
@@ -198,17 +199,23 @@ load_weights() {
     first_shard_ms=$(jq -r --arg key "$key" --arg scope "$scope" '
       (.[$scope].firstShardSeconds[$key] // 0) * 1000 | round' "$timings_file")
   fi
-  jq -r --arg key "$key" --arg scope "$scope" '
-    (.[$scope][$key] // .[$key] // {}) | to_entries[] | "\(.key) \(.value * 1000 | round)"' "$timings_file" |
-    LC_ALL=C sort -k2,2nr -k1,1 > "$work/weights"
-  # A removed, renamed, filtered or known-failing test cannot reserve a shard.
-  if [ -s "$work/all" ]; then
-    awk 'NR == FNR { active[$1]; next } $1 in active' "$work/all" "$work/weights" > "$work/weights-kept"
-    mv "$work/weights-kept" "$work/weights"
+  if [ "$scope" = race ] && [ -z "${GO_TEST_TIMINGS:-}" ]; then
+    plan=$(jq -r --arg key "$key" '
+      .racePlan[$key] | [.overheadSeconds, .unmeasuredSeconds] | map((. // 0) * 1000 | round) | @tsv
+    ' "$(dirname "$0")/go-test-shards.json")
+    read -r overhead_ms estimate <<< "$plan"
   fi
+  # Only active names take part. Mark estimates separately in the plan.
+  jq -r --arg key "$key" --arg scope "$scope" --argjson estimate "$estimate" --rawfile active "$work/all" '
+    (.[$scope][$key] // .[$key] // {}) as $times
+    | $active | split("\n")[] | select(length > 0) as $name
+    | if $times[$name] != null then "\($name) \($times[$name] * 1000 | round)"
+      elif $estimate > 0 then "\($name) \($estimate) estimated"
+      else empty end' "$timings_file" |
+    LC_ALL=C sort -k2,2nr -k1,1 > "$work/weights"
 }
 
-# Print "<shard> <name> <ms>" for every test read from stdin; <ms> is the
+# Print "<shard> <name> <ms> [estimated]" for every test from stdin. <ms> is the
 # predicted time in milliseconds, or -1 for a test without a timing. The hash is
 # a plain polynomial over the characters of the name so it is the same under mawk,
 # gawk and BSD awk. Integer milliseconds keep the packing identical everywhere.
@@ -232,6 +239,7 @@ assign() {
         # The weights file is sorted: longest first, then by name.
         while ((getline line < weights) > 0) {
           split(line, f, " ")
+          if (f[3] == "estimated") estimated[f[1]] = 1
           if (f[1] in shard) {
             ms[f[1]] = f[2]
             continue
@@ -247,7 +255,7 @@ assign() {
     }
     {
       if ($0 in shard) {
-        print shard[$0], $0, ms[$0]
+        print shard[$0], $0, ms[$0], estimated[$0] + 0
         next
       }
       h = 7
@@ -323,9 +331,17 @@ case $command in
       echo "$package has no tests" >&2
       exit 1
     fi
-    awk -v total="$total" -v first="$first_shard_ms" '
-      BEGIN { sum[1] = all = first }
-      { n[$1]++; if ($3 >= 0) { known[$1]++; sum[$1] += $3; all += $3 } else unknown[$1]++ }
+    awk -v total="$total" -v first="$first_shard_ms" -v overhead="$overhead_ms" '
+      BEGIN {
+        all = first + total * overhead
+        for (s = 1; s <= total; s++) sum[s] = overhead
+        sum[1] += first
+      }
+      {
+        n[$1]++
+        if ($3 < 0 || $4) unknown[$1]++
+        if ($3 >= 0) { sum[$1] += $3; all += $3 }
+      }
       END {
         for (s = 1; s <= total; s++) {
           printf "shard %d/%d: %4d tests (%d without timing), predicted %8.1f s\n", s, total, n[s], unknown[s], sum[s] / 1000
@@ -376,7 +392,7 @@ case $command in
     fi
     echo "known failing: $(wc -l < "$work/listed" | tr -d ' ') tests of $package listed; scope ${SHARD_SCOPE:-none} leaves out $( [ -n "${SHARD_SCOPE:-}" ] && known_tests "$package" "$SHARD_SCOPE" | wc -l | tr -d ' ' || echo 0)"
     if [ -s "$work/weights" ]; then
-      listed=$(wc -l < "$work/weights" | tr -d ' ')
+      listed=$(awk '$3 != "estimated" { n++ } END { print n+0 }' "$work/weights")
       echo "timings: $listed runnable tests listed for $package"
     else
       echo "timings: none for $package, assigning by name hash"

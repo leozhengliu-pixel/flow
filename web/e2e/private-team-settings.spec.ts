@@ -12,8 +12,9 @@ for (const [width, height, theme, locale] of [
 ] as const) {
   test(`limits webhook scope and warns the last owner at ${width}, ${theme}, ${locale}`, async ({ page, request, workspaceKey }, info) => {
     test.skip(info.project.name === 'mobile-chromium', 'This spec sets its own viewports.')
-    // Seven full navigations share this budget, including the read after leaving.
-    test.setTimeout(60_000)
+    // Seven navigations took up to a minute in paired CI runs. Leave room for
+    // the final team lookup and the full visibility assertion after leaving.
+    test.setTimeout(75_000)
     const zh = locale === 'zh-CN'
     const phone = width < 500
     const headers = { 'X-Workspace-Key': workspaceKey }

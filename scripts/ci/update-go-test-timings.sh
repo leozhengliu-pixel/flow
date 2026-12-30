@@ -6,7 +6,7 @@
 # Every complete run on main uploads the artifact "go-test-timings" (job "API test
 # timings"): the seconds each top-level Go test took in that run, per package.
 # This script downloads the artifact of the newest TIMING_RUNS (default 3)
-# completed main runs that still have one, or of the RUN_IDs given, and updates
+# nightly runs on main (then pushes if needed), or of the RUN_IDs given, and updates
 # the timings with each test's median time. One run alone is noisy (a test can
 # take 130 s on one runner and 235 s on another). A test missing from some runs
 # uses the runs it is in.
@@ -58,15 +58,19 @@ if [ "$#" -ge 1 ]; then
     runs+=("$run")
   done
 else
-  for candidate in $(gh run list --workflow ci.yml --branch main --status completed \
-    --limit 40 --json databaseId,conclusion,event --jq '.[] | select(.event == "push" or .event == "schedule") | select(.conclusion == "success" or .conclusion == "failure") | .databaseId'); do
-    if download "$candidate"; then
-      runs+=("$candidate")
-      [ "${#runs[@]}" -ge "$wanted" ] && break
-    fi
+  # Already-tested pushes can fill a whole page without producing timings.
+  for event in schedule push; do
+    candidates=$(gh run list --workflow ci.yml --branch main --event "$event" --status completed \
+      --limit 40 --json databaseId,conclusion --jq '.[] | select(.conclusion == "success" or .conclusion == "failure") | .databaseId')
+    for candidate in $candidates; do
+      if download "$candidate"; then
+        runs+=("$candidate")
+        [ "${#runs[@]}" -ge "$wanted" ] && break 2
+      fi
+    done
   done
   if [ "${#runs[@]}" -eq 0 ]; then
-    echo "no completed main run in the last 40 has a $artifact artifact" >&2
+    echo "no recent nightly run or push to main has a $artifact artifact" >&2
     exit 1
   fi
 fi
