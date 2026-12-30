@@ -19,7 +19,7 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    7, waitResources.reason: 21, waitSettings.reason: 37,
+		waitEvents.reason:    6, waitResources.reason: 21, waitSettings.reason: 37,
 		waitAccount.reason: 4, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
@@ -66,6 +66,7 @@ func TestRouteReadModeGuard(t *testing.T) {
 	for _, path := range []string{
 		// These paths admit only the exact session forms exercised below.
 		// Each handler releases the SQL snapshot before its live access check.
+		"sync/records",
 		"documents/{id}/comments",
 		"documents/{id}/history",
 		"documents/{id}/history/{revisionId}",
