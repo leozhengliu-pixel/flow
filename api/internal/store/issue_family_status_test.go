@@ -38,7 +38,13 @@ func issueStatusFamily(t *testing.T, bounded bool, descriptions []string) (*SQLi
 
 func TestIssueFamilyStatusPreimages(t *testing.T) {
 	description := strings.Repeat("x", 320<<10)
-	view, ws, family := issueStatusFamily(t, true, slices.Repeat([]string{description}, 999))
+	children := 999
+	if raceDetector {
+		// This checks memory, not concurrency. Writing and deleting 320 MB takes
+		// a quarter of an hour under the race detector.
+		children = 99
+	}
+	view, ws, family := issueStatusFamily(t, true, slices.Repeat([]string{description}, children))
 	defer view.SetMetadataWorkLimitForTesting(256 << 20)()
 	// Track just the SQL buffers. The callback still needs every decoded description.
 	buffers := map[weak.Pointer[byte]]int{}
@@ -57,7 +63,7 @@ func TestIssueFamilyStatusPreimages(t *testing.T) {
 				held += size
 			}
 		}
-		if len(buffers) != 1000 || len(data.Issues) != 1000 || held >= 8<<20 {
+		if len(buffers) != children+1 || len(data.Issues) != children+1 || held >= 8<<20 {
 			t.Fatalf("raw rows=%d decoded issues=%d retained bytes=%d", len(buffers), len(data.Issues), held)
 		}
 		for _, child := range data.Issues[1:] {
