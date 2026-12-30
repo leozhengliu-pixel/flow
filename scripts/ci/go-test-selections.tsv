@@ -1333,9 +1333,7 @@ dialect	./cmd/server	TestLoopStartDrain
 dialect	./cmd/server	TestLoopStartStampWait
 dialect	./cmd/server	TestLoopTeamKeyDispatchDifferential
 dialect	./cmd/server	TestLoopTemplatesDuringPeerLag
-dialect	./cmd/server	TestLoopTextDifferential
 dialect	./cmd/server	TestLoopTextFailures
-dialect	./cmd/server	TestLoopTextHugeAndReusedChunks
 dialect	./cmd/server	TestLoopTextScratchBound
 dialect	./cmd/server	TestLoopVersionsSourceHold
 dialect	./cmd/server	TestLowScoreTriageGenerationOutcomes
@@ -1903,7 +1901,6 @@ dialect	./cmd/server	TestScaleBHTTPSpoolCleanup
 dialect	./cmd/server	TestScaleBMeasureConcurrent10xBootstrap
 dialect	./cmd/server	TestScaleBPermissionDifferentialWithNoSpooling
 dialect	./cmd/server	TestScaleBProductionMiddlewareSignsWithoutSpool
-dialect	./cmd/server	TestScaleBSignedLargeHistoryEncodingIsBounded
 dialect	./cmd/server	TestScaleBSignedStringSourceDifferential
 dialect	./cmd/server	TestScaleBSigningKeepsNonJSONHeaders
 dialect	./cmd/server	TestScaleBSigningSurvivesSpoolFallback
@@ -2044,7 +2041,6 @@ dialect	./cmd/server	TestScaleHotWebhookDeliveryHealthAggregateCollision
 dialect	./cmd/server	TestScaleHotWebhookDeliveryRoutingAndActors
 dialect	./cmd/server	TestScaleHotWebhookDisableCallbackDifferential
 dialect	./cmd/server	TestScaleHotWebhookFailureAdapter
-dialect	./cmd/server	TestScaleHugeHistoryEncodingIsBounded
 dialect	./cmd/server	TestScaleIdentityDifferential
 dialect	./cmd/server	TestScaleIdentityProviderSurvivesReload
 dialect	./cmd/server	TestScaleIntegrationDifferential
@@ -2205,7 +2201,6 @@ dialect	./cmd/server	TestScaleSharedEncodingFailureIsNotAnInvisibleFrame
 dialect	./cmd/server	TestScaleSharedEpochKeepsPrincipalScopes
 dialect	./cmd/server	TestScaleSharedSSEFramesStayChargedThroughFlush
 dialect	./cmd/server	TestScaleSignedURLFileDifferential
-dialect	./cmd/server	TestScaleSigningBeyondLegacyBufferLimit
 dialect	./cmd/server	TestScaleSigningKeepsNonJSONStreaming
 dialect	./cmd/server	TestScaleSlowConnectionsLoad
 dialect	./cmd/server	TestScaleSourceFramesAreImmutableAndRevocationIsFresh
@@ -5650,6 +5645,11 @@ race-nocover	./cmd/server	TestBackgroundColdContext
 race-nocover	./cmd/server	TestBackgroundColdWork
 race-nocover	./cmd/server	TestDefaultColdRouteTable
 race-nocover	./cmd/server	TestHotEntriesReachNoLegacyView
+race-nocover	./cmd/server	TestLoopTextDifferential
+race-nocover	./cmd/server	TestLoopTextHugeAndReusedChunks
+race-nocover	./cmd/server	TestScaleBSignedLargeHistoryEncodingIsBounded
+race-nocover	./cmd/server	TestScaleHugeHistoryEncodingIsBounded
+race-nocover	./cmd/server	TestScaleSigningBeyondLegacyBufferLimit
 race-nocover	./cmd/server	TestStoreWrapperHotBoundaries
 race-nocover	./cmd/server	TestTriageCandidateIndexMatchesScan
 race-nocover	./cmd/server	TestWriteChainHotBoundaries
