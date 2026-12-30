@@ -122,6 +122,12 @@ registerSessionCacheClearer((_viewerId, workspaceKey) => {
 })
 
 export const currentWriteSession = (signal?: AbortSignal | null) => signal ? AbortSignal.any([signal, writeSession.signal]) : writeSession.signal
+
+export function captureWriteScope() {
+  const session = currentWriteSession(), workspace = currentWorkspaceKey()
+  return () => !session.aborted && workspace === currentWorkspaceKey()
+}
+
 // A queued callback and the request it starts share one admission.
 let dispatching = false
 // A new edit waiting for the logout decision joins its queue only after cancellation.

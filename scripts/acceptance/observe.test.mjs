@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { armVisibleFeedback, requestFailures, steps, watch } from './observe.mjs'
+import { armVisibleFeedback, requestFailures, steps, watch, watchRefresh } from './observe.mjs'
 
 test('context closure bounds worker requests without a terminal event', t => {
   const origin = 'http://127.0.0.1:8080'
@@ -228,4 +228,77 @@ test('only the injected batch conflict is expected, including its resource error
   assert.equal(monitor.errors.length, 0)
   assert.deepEqual(conflict(false), ['HTTP 409'])
   assert.equal(monitor.errors.length, 1)
+})
+
+test('refresh counts top-level documents from startup and rejects a reload in either tab', async () => {
+  const origin = 'http://127.0.0.1:8080'
+  for (const reload of [0, 1]) {
+    const context = new EventEmitter()
+    const report = { edits: [] }
+    let binding, init
+    context.exposeBinding = (_, callback) => { binding = callback }
+    context.addInitScript = (fn, arg) => { init = () => runInNewContext(`(${fn})(arg)`, { ...globals, arg }) }
+    const globals = { location: { origin, pathname: '/team' }, sessionStorage: { getItem: () => null } }
+    globals.window = globals.top = globals
+    const monitor = await watchRefresh(context, origin, report)
+    const pages = [new EventEmitter(), new EventEmitter()]
+    function navigate(index, type) {
+      const page = pages[index]
+      const frame = { page: () => page }
+      page.mainFrame = () => frame
+      globals.location.pathname = index ? '/issue' : '/team'
+      globals.performance = { getEntriesByType: () => [{ type }] }
+      globals.recordRefreshDocument = data => binding({ page, frame }, data)
+      context.emit('request', {
+        url: () => origin + globals.location.pathname, method: () => 'GET', resourceType: () => 'document',
+        frame: () => frame, isNavigationRequest: () => true, serviceWorker: () => null, redirectedFrom: () => null,
+      })
+      init()
+    }
+    context.emit('page', pages[0])
+    navigate(0, 'navigate')
+    navigate(1, 'navigate')
+    context.emit('page', pages[1])
+    monitor.checkDocuments()
+    // A worker fetch and a frame navigation create no new top-level document.
+    context.emit('request', {
+      url: () => origin + '/issue', method: () => 'GET', resourceType: () => 'fetch',
+      frame: () => { throw new Error('No frame') }, isNavigationRequest: () => false, serviceWorker: () => ({}), redirectedFrom: () => null,
+    })
+    assert.equal(report.trace.at(-1).worker, true)
+    context.emit('request', {
+      url: () => origin + '/embedded', method: () => 'GET', resourceType: () => 'document',
+      frame: () => ({ page: () => pages[1] }), isNavigationRequest: () => true, serviceWorker: () => null, redirectedFrom: () => null,
+    })
+    globals.top = {}
+    init()
+    globals.top = globals
+    monitor.checkDocuments()
+    navigate(reload, 'reload')
+    assert.throws(() => monitor.checkDocuments(), /one document per tab/)
+    assert.equal(report.documents.at(-1).type, 'reload')
+  }
+})
+
+test('refresh keeps the step, refusal and each later records request', async () => {
+  const origin = 'http://127.0.0.1:8080'
+  const context = new EventEmitter()
+  context.exposeBinding = context.addInitScript = () => {}
+  const report = { edits: [{ step: 'My issues' }] }
+  await watchRefresh(context, origin, report)
+  for (const status of [503, 200]) {
+    const request = {
+      url: () => origin + '/api/sync/records?surface=local-store&cursor=next', method: () => 'GET',
+      frame: () => null, resourceType: () => 'fetch',
+    }
+    context.emit('request', request)
+    context.emit('response', { request: () => request, status: () => status, headers: () => ({ 'retry-after': '1' }) })
+    context.emit('requestfinished', request)
+  }
+  assert.deepEqual(report.trace.map(item => item.status), [503, 200])
+  const [first] = report.trace
+  assert.equal(first.step, 'My issues')
+  assert.equal(first.surface, 'local-store')
+  assert.equal(first.cursor, true)
+  assert.equal(first.retryAfter, '1')
 })

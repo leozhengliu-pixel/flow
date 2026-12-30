@@ -94,9 +94,9 @@ func TestMetadataSearchRepairKeepsApplicationText(t *testing.T) {
 			t.Fatalf("%s: %d of 12 records", stage, documents)
 		}
 		for _, field := range []string{"projects", "customers"} {
-			selection, value := f.metadataTermSelection("Kestrel03")
+			selection, values := f.metadataTermSelection("Kestrel03")
 			var found int
-			if err := f.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (`+selection+`) hits WHERE record_key LIKE ?`, workspace, field, value, prefix+"%").Scan(&found); err != nil {
+			if err := f.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (`+selection+`) hits WHERE record_key LIKE ?`, append(append([]any{workspace, field}, values...), prefix+"%")...).Scan(&found); err != nil {
 				t.Fatal(err)
 			}
 			if found != 6 {

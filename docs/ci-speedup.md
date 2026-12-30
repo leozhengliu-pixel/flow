@@ -71,7 +71,9 @@ Each browser machine runs two copies of the suite side by side
 (`scripts/ci/browser-tests.sh`), each with its own server and database. Files are
 divided by their recorded run times (`scripts/ci/browser-times.json`). A test may
 take up to 60 seconds there because the copies share the machine's processors.
-Elsewhere the limit is 30 seconds.
+Elsewhere the limit is 30 seconds. Tests with short limits for a click or a page
+run alone on the first machine after its two copies have finished, and those
+copies get less of the other work.
 
 The API test binaries are compiled once per package and mode with `go test -c`.
 Every shard downloads the matching binary and selects its assigned tests with

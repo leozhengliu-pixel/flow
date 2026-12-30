@@ -59,8 +59,8 @@ func TestStartupRestoresLostFullTextEntries(t *testing.T) {
 	}
 	foundProjects := func(term string) []string {
 		t.Helper()
-		selection, value := f.metadataTermSelection(term)
-		rows, err := f.db.QueryContext(ctx, selection, workspace, "projects", value)
+		selection, values := f.metadataTermSelection(term)
+		rows, err := f.db.QueryContext(ctx, selection, append([]any{workspace, "projects"}, values...)...)
 		if err != nil {
 			t.Fatal(err)
 		}

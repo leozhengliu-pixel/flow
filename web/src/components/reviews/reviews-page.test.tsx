@@ -1,3 +1,4 @@
+import { clearSessionCaches } from "@/lib/session-cache-registry";
 import { InboxAppPage } from "@/components/inbox/inbox-app-page";
 import { DiffView } from "./diff-view";
 import { useLayoutEffect, useState } from "react";
@@ -503,6 +504,20 @@ it('adds a persisted review reaction without touching the comment draft', async 
     vi.stubGlobal('matchMedia', media);
     vi.stubGlobal('ResizeObserver', resizeObserver);
   }
+});
+
+it.each(['sign-out', 'workspace change', 'same workspace'])('checks review attachment uploads after %s', async change => {
+  const path = window.location.href;
+  onTestFinished(() => window.history.replaceState(null, '', path));
+  const { container } = renderDetail(review);
+  const files = ['first', 'second'].map(name => new File([name], name));
+  api.uploadReviewCommentAttachment.mockReset().mockResolvedValue({ url: '/second' }).mockImplementationOnce(async () => {
+    if (change === 'sign-out') clearSessionCaches(viewer.id);
+    if (change === 'workspace change') window.history.replaceState(null, '', '/other/reviews');
+    return { url: '/first' };
+  });
+  await act(async () => { fireEvent.change(container.querySelector('input[type=file]')!, { target: { files } }); });
+  expect(api.uploadReviewCommentAttachment).toHaveBeenCalledTimes(change === 'same workspace' ? 2 : 1);
 });
 
 function renderDetail(item: CodeReview, tab: "overview" | "changes" = "overview") {

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -54,5 +55,31 @@ func TestMySQLBooleanPhraseBoundsLongText(t *testing.T) {
 	}
 	if got := mysqlBooleanPhrase(strings.Repeat("界", 2048)); got != "\""+strings.Repeat("界", mysqlPhraseMaxRunes)+"\"" {
 		t.Fatalf("repeated text = %q", got)
+	}
+}
+
+func TestMySQLTextMatchAroundSingleCharacters(t *testing.T) {
+	for text, phrases := range map[string]string{
+		"Support UTF-8 names": `+"Support UTF" +"names"`,
+		"Add a button":        `+"Add" +"button"`,
+		"don't":               `+"don"`,
+		"v2.0":                `+"v2"`,
+		"say \"a\" twice":     `+"say" +"twice"`,
+		"C++":                 "",
+		"a b":                 "",
+	} {
+		match, values := mysqlTextMatch(text)
+		want := []any{issueTextPattern(text)}
+		if phrases != "" {
+			want = append([]any{phrases}, want...)
+		}
+		if !slices.Equal(values, want) || strings.Count(match, "?") != len(want) || !strings.Contains(match, "LIKE") {
+			t.Errorf("%q: %s %q, want %q", text, match, values, want)
+		}
+	}
+	for _, text := range []string{"data migration", "Wide-screen table", "车辆市场", "api/users"} {
+		if match, values := mysqlTextMatch(text); match != mysqlMetadataTermMatch || len(values) != 1 || values[0] != mysqlBooleanPhrase(text) {
+			t.Errorf("%q: %s %q", text, match, values)
+		}
 	}
 }

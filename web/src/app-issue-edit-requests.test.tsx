@@ -3214,3 +3214,33 @@ it.each(historyPages)('does not refresh older activity after access is lost on t
   expect(reads(history + '?commentsCursor=more&activitiesCursor=-')).toBe(1)
   expect(document.querySelector('.comment-card')).toBeNull()
 })
+
+it.each(['list', 'assigned'] as const)('ends the %s priority edit during its record read', async page => {
+  const record = pending<Response>(), second = pending<Response>()
+  let first!: Issue
+  const edit = vi.fn(async () => Response.json({ ...first, version: 2, priority: 1 }))
+  const { probe, reads } = await openPage({ ...previewList, page }, {
+    edit, setupLabels(issues) { first = issues[0] },
+  })
+  probe.recordReply = record.promise
+  fireEvent.click(issueRow().querySelector('[data-property="priority"]')!)
+  await pickOption('Urgent')
+  expect(reads('/api/issue-records/issue-1')).toBe(1)
+  fireEvent.click(issueRow().querySelector('[data-property="priority"]')!)
+  await pickOption('Medium')
+  expect(edit).not.toHaveBeenCalled()
+  probe.recordReply = second.promise
+  record.resolve(Response.json(first))
+  await advance(500)
+  expect(edit).toHaveBeenCalledOnce()
+  expect(reads('/api/issue-records/issue-1')).toBe(2)
+  fireEvent.click(screen.getByText('Switch account'))
+  await advance(1500)
+  probe.switched = true
+  fireEvent.click(screen.getByText('Sign in'))
+  await advance(1000)
+  expect(screen.queryByText('Sign in')).toBeNull()
+  second.resolve(Response.json({ ...first, version: 2, priority: 1 }))
+  await advance(500)
+  expect(edit).toHaveBeenCalledOnce()
+})

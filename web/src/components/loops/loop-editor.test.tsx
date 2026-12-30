@@ -11,6 +11,8 @@ import type { AgentSession, Loop } from '@/types/flow'
 import type { AgentStreamEvent } from '@/lib/agent-stream'
 
 const api = vi.hoisted(() => ({
+  createLoop: vi.fn(),
+  deleteDraft: vi.fn(),
   getLoop: vi.fn(),
   updateLoop: vi.fn(),
   deleteLoop: vi.fn(),
@@ -56,6 +58,19 @@ describe('LoopEditor', () => {
     api.getLoopConfig.mockResolvedValue({ webSearchAvailable: true, webSearchProvider: 'tavily' })
     api.analyzeLoopOutputs.mockImplementation(async (id: string) => ({ ...draft, id, outputContract }))
     api.updateLoop.mockImplementation(async (id: string, input: Partial<Loop>) => ({ ...draft, ...input, id }))
+  })
+
+  it('stops draft migration after sign-out during loop creation', async () => {
+    const data = makeBootstrap({ drafts: [{ id: 'legacy', type: 'loop', userId: viewer.id, title: draft.name,
+      body: draft.instructions, createdAt: draft.createdAt, updatedAt: draft.updatedAt }] })
+    api.createLoop.mockResolvedValue(draft)
+    api.deleteDraft.mockResolvedValue(undefined)
+    const view = render(<I18nProvider><LoopEditor data={data} draftId="legacy" onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onReload={vi.fn()}/></I18nProvider>)
+    expect(api.createLoop).toHaveBeenCalledOnce()
+    view.unmount()
+    clearSessionCaches(viewer.id)
+    await act(async () => {})
+    expect(api.deleteDraft).not.toHaveBeenCalled()
   })
 
   it('requires an untouched loop to still be a draft on cancel', async () => {

@@ -1,3 +1,4 @@
+import { FakeEventSource } from '@/test/fake-event-source'
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useWorkspaceRealtime } from './use-workspace-realtime'
@@ -16,20 +17,6 @@ vi.mock('@/lib/api', async importOriginal => ({
   realtimeClientId: () => 'tab-self',
   updatePresence: vi.fn(async () => []),
 }))
-
-class FakeEventSource {
-  static all: FakeEventSource[] = []
-  onopen: (() => void) | null = null
-  onerror: (() => void) | null = null
-  onmessage: ((event: { data: string; lastEventId: string }) => void) | null = null
-  closed = false
-  readonly url: string
-  constructor(url: string) { this.url = url; FakeEventSource.all.push(this) }
-  close() { this.closed = true }
-  emit(id: string, event: Record<string, unknown>) {
-    this.onmessage?.({ data: JSON.stringify({ id, ...event, createdAt: '2026-01-01T00:00:00Z' }), lastEventId: id })
-  }
-}
 
 describe('useWorkspaceRealtime', () => {
   beforeEach(() => {

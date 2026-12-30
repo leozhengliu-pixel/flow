@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -161,6 +162,55 @@ func mysqlBooleanPhrase(text string) string {
 		quoted[index] = "+\"" + part + "\""
 	}
 	return strings.Join(quoted, " ")
+}
+
+// mysqlTextMatch finds the rows of s whose content holds text. The ngram
+// index has no entry for a character that stands alone between spaces or
+// punctuation ("UTF-8", "don't"), and a phrase with one matches nothing. The
+// index then finds the pieces around it, and LIKE checks the whole text.
+func mysqlTextMatch(text string) (string, []any) {
+	pieces, single := mysqlIndexedPieces(text)
+	if !single {
+		return mysqlMetadataTermMatch, []any{mysqlBooleanPhrase(text)}
+	}
+	const like = "LOWER(s.content) LIKE ? ESCAPE '!'"
+	var phrases []string
+	for _, piece := range pieces {
+		for _, part := range mysqlPhraseParts(piece) {
+			phrase := "+\"" + part + "\""
+			if len(phrases) < mysqlPhraseMaxParts && !slices.Contains(phrases, phrase) {
+				phrases = append(phrases, phrase)
+			}
+		}
+	}
+	if len(phrases) == 0 {
+		return like, []any{issueTextPattern(text)}
+	}
+	return mysqlMetadataTermMatch + " AND " + like, []any{strings.Join(phrases, " "), issueTextPattern(text)}
+}
+
+// mysqlIndexedPieces returns the text between characters that stand alone,
+// and whether there are any.
+func mysqlIndexedPieces(text string) (pieces []string, single bool) {
+	separates := func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsPunct(r) || r < utf8.RuneSelf && unicode.IsSymbol(r)
+	}
+	runes, start := []rune(text), 0
+	add := func(end int) {
+		if piece := strings.TrimFunc(string(runes[start:end]), separates); piece != "" {
+			pieces = append(pieces, strings.ReplaceAll(piece, "\"", " "))
+		}
+	}
+	for i, r := range runes {
+		if separates(r) || i > 0 && !separates(runes[i-1]) || i+1 < len(runes) && !separates(runes[i+1]) {
+			continue
+		}
+		single = true
+		add(i)
+		start = i + 1
+	}
+	add(len(runes))
+	return pieces, single
 }
 
 // mysqlPhraseParts splits text into distinct pieces of at most

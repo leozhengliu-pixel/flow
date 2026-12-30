@@ -1,3 +1,4 @@
+import { captureWriteScope, currentWriteSession } from '@/lib/api-client';
 import { firstById } from '@/lib/first-by-id';
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Popover from "@radix-ui/react-popover";
@@ -263,6 +264,7 @@ export function TeamOverviewPage({
   }, [view]);
   const newDocument = async (projectId?: string, sectionId?: string) => {
     if (creatingDocument.current) return;
+    const isCurrent = captureWriteScope();
     const creation = { stayOnTeam: false };
     creatingDocument.current = creation;
     const source = window.location.pathname;
@@ -273,6 +275,7 @@ export function TeamOverviewPage({
     try {
       // New documents start untitled; lists show "Untitled" and the page a placeholder.
       const document = await createDocument({ title: '', teamIds: draft.teamIds, ...(projectId ? { projectIds: draft.projectIds } : {}) });
+      if (!isCurrent()) { setPendingDocument(undefined); return; }
       if (sectionId !== undefined) {
         void pinResource(team.id, resources, {
           sectionId,
@@ -1453,12 +1456,14 @@ function AddMembersDialog({
   const save = async () => {
     if (!selected.length || saving) return;
     setSaving(true);
+    const session = currentWriteSession();
     const saved: string[] = [];
     const failed: string[] = [];
     let firstError: unknown;
     for (let offset = 0; offset < selected.length; offset += 5) {
       const batch = selected.slice(offset, offset + 5);
       const results = await Promise.allSettled(batch.map(userId => setTeamMembership(data.workspace.urlKey, team.id, userId, true, role)));
+      if (session.aborted) { setSaving(false); return; }
       results.forEach((result, index) => {
         if (result.status === 'fulfilled') saved.push(batch[index]);
         else { failed.push(batch[index]); firstError ??= result.reason; }
