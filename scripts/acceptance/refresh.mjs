@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { api, ownerToken } from './load.mjs'
 import { checkSimilarIssues, issueRows, poll } from './journeys.mjs'
-import { p95, timeout, visible, watch, writeJSON } from './observe.mjs'
+import { p95, timeout, visible, watchRefresh, writeJSON } from './observe.mjs'
 import { withPair } from './refresh-pair.mjs'
 
 const { chromium } = createRequire(new URL('../../web/package.json', import.meta.url))('playwright')
@@ -78,7 +78,7 @@ async function walk(writer, arm) {
   const context = await browser.newContext({ baseURL: base, viewport: desktop, locale: 'en-US' })
   context.setDefaultTimeout(timeout)
   await context.addCookies([{ name: 'flow_clone_session', value: session, url: base, httpOnly: true }])
-  const monitor = watch(context, base)
+  const monitor = await watchRefresh(context, base, report)
   const list = await context.newPage()
   let page = list
   const go = async key => {
@@ -207,7 +207,7 @@ async function walk(writer, arm) {
     })
     report.scrollAfter = await listScreen.evaluate(state => state.scrollTop())
     assert.equal(report.scrollAfter, report.scrollBefore, 'release scroll after return')
-    assert.equal(monitor.requests.filter(item => item.type === 'document').length, 2, 'one document per tab')
+    monitor.checkDocuments()
   } finally {
     for (const handle of new Set([listScreen, screen])) {
       if (handle) report.problems.push(...await handle.evaluate(state => [...state.problems]).catch(() => ['document replaced']))
@@ -215,6 +215,10 @@ async function walk(writer, arm) {
     await browser.close()
     report.get = summarize(monitor.requests)
     report.consoleErrors = monitor.errors.length
+    report.errorSources = monitor.errors.map(({ at, tab, path, message }) => ({
+      at, tab, path, network: message.match(/net::ERR_[A-Z_]+/)?.[0],
+    }))
+    report.assetFailures = monitor.requests.filter(item => item.path.startsWith('/assets/') && (item.error || item.status >= 400))
     for (const item of monitor.requests) {
       if (item.method === 'GET' && item.status >= 400) report.problems.push(item.path + ' HTTP ' + item.status)
     }

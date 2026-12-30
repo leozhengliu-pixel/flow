@@ -296,7 +296,7 @@ var routeReadModes = map[string]routeReadRule{
 	"GET /api/realtime/presence": waitEvents,
 	"GET /api/realtime/socket":   waitEvents,
 	"GET /api/sync/manifest":     {mode: snapshotOnly, cookie: true, early: true},
-	"GET /api/sync/records":      waitEvents,
+	"GET /api/sync/records":      browserPeerSnapshot(`^surface=local-store&mode=issues&workspaceId=[A-Za-z0-9_.-]+&kind=issues&authzEpoch=[A-Za-z0-9_.-]+(%3A[0-9]+)?&revision=[0-9]+%3A[0-9]+&onStale=reset&limit=100(&cursor=[A-Za-z0-9_-]+)?$`),
 
 	"GET /api/attachments":                           waitResources,
 	"GET /api/attachments/{id}":                      waitResources,
