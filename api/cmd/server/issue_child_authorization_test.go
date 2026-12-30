@@ -129,6 +129,7 @@ func issueChildAuthorizationCall(t *testing.T, source *store.SQLiteStore, reques
 	// A second consumer gets a fresh selection, rather than sharing the
 	// previously handed mutable Bootstrap with its first consumer.
 	callbackCalled := false
+	response := httptest.NewRecorder()
 	service.issueRecordAlias(func(w http.ResponseWriter, callbackRequest *http.Request) {
 		callbackCalled = true
 		var again domain.Bootstrap
@@ -155,8 +156,13 @@ func issueChildAuthorizationCall(t *testing.T, source *store.SQLiteStore, reques
 			t.Fatal("second child consumer reused or changed the first handoff")
 		}
 		w.WriteHeader(http.StatusNoContent)
-	})(httptest.NewRecorder(), request)
-	if !callbackCalled {
+	})(response, request)
+	if source.BoundedMetadataEnabled() && request.Method == http.MethodDelete && commentID != "" && result.Comment[0] == "" {
+		// A missing comment is refused before its handler takes any locks.
+		if callbackCalled || response.Code != http.StatusNotFound {
+			t.Fatalf("missing comment: callback=%t status=%d", callbackCalled, response.Code)
+		}
+	} else if !callbackCalled {
 		t.Fatal("issue record alias did not invoke its child callback")
 	}
 	if request.Header.Get("X-SW47-Measure") != "" {

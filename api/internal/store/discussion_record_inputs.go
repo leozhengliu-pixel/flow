@@ -22,15 +22,16 @@ type discussionWriteInputs struct {
 	creation *domain.CommentCreateInput
 	event    string
 
-	plainEdit           bool
-	hasAudience         bool
-	split               map[string]bool // Collections stored as rows.
-	subscriptionThreads []string
-	issueRaw            []byte
-	notificationRows    [][]byte
-	reuseInbox          bool
-	notifications       int
-	deliveries          int
+	plainEdit          bool
+	hasAudience        bool
+	split              map[string]bool // Collections stored as rows.
+	subscriptionThread string
+	ordinals           []int // Native subscription positions for installed-image writes.
+	issueRaw           []byte
+	notificationRows   [][]byte
+	reuseInbox         bool
+	notifications      int
+	deliveries         int
 }
 
 var discussionRecordFields = []string{
@@ -47,8 +48,22 @@ func (r *discussionWriteInputs) notifies() bool {
 	return false
 }
 
+func (r *discussionWriteInputs) mentionsOnly() bool {
+	return r.event == "comment.updated" && r.write.MentionsOnly
+}
+
 func (r *discussionWriteInputs) editsSubscriptions() bool {
 	return r.event == "comment.thread_subscription" || r.event == "comment.deleted"
+}
+
+func (r *discussionWriteInputs) addRecipient(ctx context.Context, recipients map[string]bool) func(string) error {
+	return func(id string) error {
+		if id == "" || recipients[id] {
+			return nil
+		}
+		recipients[id] = true
+		return r.owner.reserve(ctx, 512)
+	}
 }
 
 func (r *discussionWriteInputs) load(ctx context.Context) error {
@@ -65,18 +80,12 @@ func (r *discussionWriteInputs) load(ctx context.Context) error {
 		return err
 	}
 	recipients := map[string]bool{}
-	add := func(id string) error {
-		if id == "" || recipients[id] {
-			return nil
-		}
-		recipients[id] = true
-		return r.owner.reserve(ctx, 512)
-	}
+	add := r.addRecipient(ctx, recipients)
 	text, structured := r.write.Text, r.write.BodyData
 	if r.creation != nil {
 		text, structured = r.creation.Body, r.creation.BodyData
 	}
-	if r.notifies() {
+	if r.notifies() && !r.mentionsOnly() {
 		// The directory scan needs no lock; keep it ahead of the issue's.
 		if err := r.mentioned(ctx, text, add); err != nil {
 			return err
@@ -109,18 +118,7 @@ func (r *discussionWriteInputs) load(ctx context.Context) error {
 	if r.editsSubscriptions() && !reflect.DeepEqual(locked, data.ThreadSubscriptions) {
 		return ErrConcurrentWrite
 	}
-	if r.notifies() {
-		for _, issue := range data.Issues {
-			for _, id := range issue.SubscriberIDs {
-				if err := add(id); err != nil {
-					return err
-				}
-			}
-		}
-		delete(recipients, data.Viewer.ID)
-	} else {
-		clear(recipients)
-	}
+	delete(recipients, data.Viewer.ID)
 	if err := r.loadReferences(ctx, recipients); err != nil {
 		return err
 	}
@@ -151,6 +149,16 @@ func (r *discussionWriteInputs) checkCollections(ctx context.Context) error {
 	r.split = map[string]bool{}
 	var columns []string
 	for _, name := range discussionRecordFields {
+		switch name {
+		case "notificationPreferences", "pushSubscriptions", "issueSlas", "teamSettings":
+			if !r.notifies() {
+				continue
+			}
+		case "threadSubscriptions":
+			if !r.editsSubscriptions() && (!r.notifies() || r.mentionsOnly()) {
+				continue
+			}
+		}
 		field, ok := metadataFieldByName(name)
 		if !ok {
 			return ErrMetadataRecordQuery
@@ -176,6 +184,9 @@ func (r *discussionWriteInputs) checkCollections(ctx context.Context) error {
 
 // mentioned adds the people a text @mentions by email or name.
 func (r *discussionWriteInputs) mentioned(ctx context.Context, text string, add func(string) error) error {
+	if r.inputs != nil {
+		return r.inputs.discussionMentions(ctx, text, add)
+	}
 	lower := strings.ToLower(text)
 	if !strings.Contains(lower, "@") {
 		return nil
@@ -225,7 +236,19 @@ func (r *discussionWriteInputs) loadThread(ctx context.Context, text string, add
 			return err
 		}
 	}
-	r.rows.targetOnly = r.plainEdit
+	if r.event == "comment.thread_subscription" {
+		chain, root, err := loadCommentAncestors(ctx, a.tx, a.workspace, issueID, target)
+		if err != nil {
+			return err
+		}
+		data.Comments[issueID] = chain
+		data.ThreadSubscriptions, err = r.subscriptions(ctx, root, "")
+		return err
+	}
+	// persistDiscussion removes replies by parent_id in the same statement
+	// as the target. Neither authorization nor the activity needs their bodies.
+	r.rows.targetOnly = r.event == "comment.deleted" || r.event == "comment.reaction_toggled" ||
+		r.plainEdit || r.mentionsOnly() && !r.write.BuildSummary
 	comments, err := r.rows.loadDiscussionComment(ctx, issueID, target)
 	if err != nil {
 		return err
@@ -234,15 +257,52 @@ func (r *discussionWriteInputs) loadThread(ctx context.Context, text string, add
 	if r.plainEdit || r.event == "comment.reaction_toggled" {
 		return nil
 	}
-	if data.ThreadSubscriptions, err = r.subscriptions(ctx, target, ""); err != nil {
+	if r.mentionsOnly() {
+		// Summary-only updates keep the stored body. The session writer
+		// checks authorship here too. Ordinary routes use their callback.
+		for _, comment := range comments[issueID] {
+			if comment.ID != target {
+				continue
+			}
+			body, structured := strings.TrimSpace(text), r.write.BodyData
+			if body == "" {
+				body, structured = comment.Body, comment.BodyData
+			} else if r.inputs == nil && comment.User.ID != data.Viewer.ID {
+				return ErrAuthForbidden
+			}
+			if err := r.mentioned(ctx, body, add); err != nil {
+				return err
+			}
+			return issueHotMentionIDs(structured, add)
+		}
+		return nil
+	}
+	// Deleting a reply leaves its parent's subscriptions alone.
+	thread := target
+	if r.event != "comment.deleted" {
+		thread = commentCreationRoot(data, issueID, &domain.CommentCreateInput{ParentID: &target})
+	}
+	if data.ThreadSubscriptions, err = r.subscriptions(ctx, thread, ""); err != nil {
 		return err
 	}
 	if !r.notifies() {
 		return nil
 	}
+	for _, issue := range data.Issues {
+		for _, id := range issue.SubscriberIDs {
+			if err := add(id); err != nil {
+				return err
+			}
+		}
+	}
+	// Only replies notify thread participants. Root resolutions still
+	// need the thread's mute states for issue subscribers.
+	watchers := r.creation != nil || thread != target
 	for _, comment := range comments[issueID] {
-		if err := add(comment.User.ID); err != nil {
-			return err
+		if watchers {
+			if err := add(comment.User.ID); err != nil {
+				return err
+			}
 		}
 		if r.creation == nil && comment.ID == target {
 			// Resolving notifies the people the stored body mentions.
@@ -256,9 +316,11 @@ func (r *discussionWriteInputs) loadThread(ctx context.Context, text string, add
 			}
 		}
 	}
-	for _, subscription := range data.ThreadSubscriptions {
-		if err := add(subscription.UserID); err != nil {
-			return err
+	if watchers {
+		for _, subscription := range data.ThreadSubscriptions {
+			if err := add(subscription.UserID); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -282,43 +344,42 @@ func (r *discussionWriteInputs) lockSubscriptions(ctx context.Context) ([]domain
 			return nil, err
 		}
 	}
-	ancestors, err := loadCommentCreationThread(ctx, r.small.tx, r.small.workspace, r.write.IssueID, r.write.CommentID, r.owner)
+	if r.event == "comment.deleted" {
+		return r.subscriptions(ctx, r.write.CommentID, r.small.lock)
+	}
+	_, root, err := loadCommentAncestors(ctx, r.small.tx, r.small.workspace, r.write.IssueID, r.write.CommentID)
 	if err != nil {
 		return nil, err
 	}
-	r.data.Comments = map[string][]domain.Comment{r.write.IssueID: ancestors}
-	return r.subscriptions(ctx, r.write.CommentID, r.small.lock)
+	return r.subscriptions(ctx, root, r.small.lock)
 }
 
-// subscriptions reads the subscriptions of the loaded thread around target.
-func (r *discussionWriteInputs) subscriptions(ctx context.Context, target, lock string) ([]domain.ThreadSubscription, error) {
+func (r *discussionWriteInputs) subscriptions(ctx context.Context, thread, lock string) ([]domain.ThreadSubscription, error) {
 	a, issueID := r.small, r.write.IssueID
-	var threads []string
-	if root := commentCreationRoot(r.data, issueID, &domain.CommentCreateInput{ParentID: &target}); root != "" {
-		threads = append(threads, root)
+	r.subscriptionThread = thread
+	if thread == "" {
+		return nil, nil
 	}
-	if r.event == "comment.deleted" && !slices.Contains(threads, target) {
-		threads = append(threads, target)
+	if r.inputs != nil {
+		ordinals, err := r.inputs.selectDiscussionThread(ctx, issueID, thread)
+		r.ordinals = ordinals
+		return r.inputs.data.ThreadSubscriptions, err
 	}
-	slices.Sort(threads)
-	r.subscriptionThreads = threads
 	// The workspace's first subscription can be written after the root was
 	// read. A deletion must still find it, or its row stays behind.
 	if !r.split["threadSubscriptions"] && r.event != "comment.deleted" && !r.notifies() {
 		return nil, nil
 	}
 	var items []domain.ThreadSubscription
-	for _, thread := range threads {
-		if err := r.rawRows(ctx, a.store.commentSubscriptionQuery()+lock, []any{a.workspace, thread}, func(raw []byte) error {
-			var item domain.ThreadSubscription
-			err := unmarshalMetadataRecord(raw, &item)
-			if err == nil && item.IssueID == issueID && item.CommentID == thread {
-				items = append(items, item)
-			}
-			return err
-		}); err != nil {
-			return nil, err
+	if err := r.rawRows(ctx, a.store.commentSubscriptionQuery()+lock, []any{a.workspace, thread}, func(raw []byte) error {
+		var item domain.ThreadSubscription
+		err := unmarshalMetadataRecord(raw, &item)
+		if err == nil && item.IssueID == issueID && item.CommentID == thread {
+			items = append(items, item)
 		}
+		return err
+	}); err != nil {
+		return nil, err
 	}
 	if len(items) != 0 && !r.split["threadSubscriptions"] && r.editsSubscriptions() {
 		// Read the root again before the issue is locked.
@@ -365,22 +426,26 @@ func (r *discussionWriteInputs) loadReferences(ctx context.Context, recipients m
 		want("users", id)
 		want("notificationPreferences", id)
 	}
-	for _, comments := range data.Comments {
-		for _, comment := range comments {
-			want("users", comment.User.ID)
+	if !r.editsSubscriptions() {
+		for _, comments := range data.Comments {
+			for _, comment := range comments {
+				if r.creation != nil || comment.ID == r.write.CommentID {
+					want("users", comment.User.ID)
+				}
+			}
 		}
 	}
 	for _, issue := range data.Issues {
 		for _, id := range commentCreationIssueUsers(issue) {
 			want("users", id)
 		}
-		if r.plainEdit {
-			for _, attachment := range issue.Attachments {
-				want("users", attachment.Creator.ID)
-			}
+		for _, attachment := range issue.Attachments {
+			want("users", attachment.Creator.ID)
 		}
 		want("teams", issue.Team.ID)
-		want("teamSettings", issue.Team.ID)
+		if r.notifies() {
+			want("teamSettings", issue.Team.ID)
+		}
 		want("states", issue.State.ID)
 		if issue.Project != nil {
 			want("projects", issue.Project.ID)
@@ -388,6 +453,12 @@ func (r *discussionWriteInputs) loadReferences(ctx context.Context, recipients m
 		for _, label := range issue.Labels {
 			want("labels", label.ID)
 		}
+	}
+	if r.inputs != nil {
+		for _, notification := range data.Notifications {
+			want("users", notification.Actor.ID)
+		}
+		return r.inputs.installedDiscussionReferences(ctx, data, keys)
 	}
 	data.TeamSettings = map[string]domain.TeamSettings{}
 	data.NotificationPreferences = map[string]domain.NotificationPreferences{}

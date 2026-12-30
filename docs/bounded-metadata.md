@@ -236,7 +236,7 @@ overrides can spend additional headroom. Sizing is per replica.
 | `FLOW_METADATA_READ_QUEUE_LIMIT` | `64` | Maximum number of issue bootstrap requests waiting for a slot. |
 | `FLOW_METADATA_READ_QUEUE_TIMEOUT` | `20s` | The read queue timeout is capped at 2 seconds for `GET /api/issue-records/bootstrap`. The first-byte deadline can shorten this wait. |
 | `FLOW_METADATA_READ_WRITE_TIMEOUT` | `2m` | Response write deadline after admission. |
-| `FLOW_COLD_DECODE_CACHE_BYTES` | 35% of the target | Budget for decoded workspace images, including record memos and indexes. The cache evicts entire workspaces in least-recently-used order. An image too large for this budget falls back to request-local reads. `0` turns the cache off. |
+| `FLOW_COLD_DECODE_CACHE_BYTES` | 35% of the target | Budget for decoded workspace images, including record memos and indexes. The cache evicts entire workspaces in least-recently-used order. An image too large for this budget falls back to request-local reads. `0` turns the cache off. Each first page load then rebuilds its data, which can take more than a second in a large workspace. |
 | `FLOW_COLD_DECODE_CACHE_IDLE` | `5m` | A cached image unused this long is dropped. Go duration. |
 | Encoded bootstrap cache | 1/16 of the target | Memory shared by retained JSON and the active cache producer. The issue bootstrap reuses encoded project, initiative and document fields for the same generation and visibility scope after computing live authorization and decorations. Fields that depend on file URL signing are encoded per request. |
 | `FLOW_RECORD_SPOOL_MAX_BYTES` | `268435456` | See [Related settings](#related-settings). |

@@ -34,6 +34,8 @@ type DiscussionWrite struct {
 	// receiver exists, as the /api/issues reaction does.
 	PreviousValues bool
 	PlainEdit      bool // A comment.updated replacement with no notification recipients.
+	MentionsOnly   bool // A comment.updated callback that only notifies mentions.
+	BuildSummary   bool // The edit may also summarize replies.
 }
 
 // ErrDiscussionWriteUnsupported is returned before the callback runs: the
@@ -84,7 +86,7 @@ func (s *SQLiteStore) writeDiscussion(ctx context.Context, workspace, eventType 
 			committed, err = s.tryDiscussionWrite(ctx, workspace, eventType, payload, write, mutate, stopWorkRetry)
 			if err == errDiscussionAudience {
 				full := *write
-				full.PlainEdit = false
+				full.PlainEdit, full.MentionsOnly = false, false
 				write = &full
 				committed, err = s.tryDiscussionWrite(ctx, workspace, eventType, payload, write, mutate, stopWorkRetry)
 			}
@@ -183,7 +185,7 @@ func (s *SQLiteStore) tryDiscussionWrite(ctx context.Context, workspace, eventTy
 		}
 		return former
 	}
-	if err := attempt.reserveCallback(ctx, *data, payload); err != nil {
+	if err := inputs.reserveDiscussionCallback(ctx, payload); err != nil {
 		return nil, err
 	}
 	before := domain.Bootstrap{Issues: data.Issues, Comments: data.Comments, ThreadSubscriptions: data.ThreadSubscriptions}
@@ -291,6 +293,27 @@ func (s *SQLiteStore) tryDiscussionWrite(ctx context.Context, workspace, eventTy
 	}
 	traceMark(ctx, "persist")
 	return &discussionCommit{event: event, realtime: outputs.RealtimePayload, metadata: tx.metadataWritten}, nil
+}
+
+func (inputs *discussionWriteInputs) reserveDiscussionCallback(ctx context.Context, payload any) error {
+	data := inputs.data
+	if err := inputs.reserveContent(ctx, *data, payload); err != nil {
+		return err
+	}
+	// Keep the fixed callback allowance for every write. Only mentions
+	// can create notices on edits, even when replies supply a summary.
+	var audience domain.Bootstrap
+	if inputs.notifies() {
+		audience = *data
+		if inputs.mentionsOnly() {
+			audience.Comments = nil
+			audience.Issues = []domain.Issue{{ID: inputs.write.IssueID}}
+		}
+	}
+	if err := inputs.reserveCallbackNotifications(ctx, audience, 1); err != nil {
+		return err
+	}
+	return nil
 }
 
 // persist writes what the callback changed. Other comments of the thread and
@@ -516,11 +539,11 @@ func (r *discussionWriteInputs) persistSubscriptions(ctx context.Context, before
 	if source.Stamp() != r.small.base || source.behind.Load() {
 		return nil, nil
 	}
-	installed, updated, ok, err := r.installedSubscriptions(ctx, source, before, next)
+	installed, updated, ordinals, ok, err := r.installedSubscriptions(ctx, source, before, next)
 	if err != nil || !ok {
 		return nil, err
 	}
-	candidate, err := s.discussionThreadPostimage(ctx, source, installed, updated, r.write.IssueID)
+	candidate, err := s.discussionThreadPostimage(ctx, source, installed, updated, r.write.IssueID, ordinals)
 	if err != nil {
 		return nil, err
 	}
@@ -534,52 +557,36 @@ func (r *discussionWriteInputs) persistSubscriptions(ctx context.Context, before
 	return publication, nil
 }
 
-// installedSubscriptions replays the change on every subscription the image
-// holds for this issue: its postimage selects them by issue. ok is false when
-// the image no longer matches the thread rows read under READ COMMITTED.
-func (r *discussionWriteInputs) installedSubscriptions(ctx context.Context, source *metadataLogicalSource, before, next []domain.ThreadSubscription) (installed, updated []domain.ThreadSubscription, ok bool, err error) {
+// Match the locked thread against the installed generation. Keep their
+// native order and positions for publication, including an empty selection
+// when creating the first subscription. A concurrent change skips installation.
+func (r *discussionWriteInputs) installedSubscriptions(ctx context.Context, source *metadataLogicalSource, before, next []domain.ThreadSubscription) (installed, updated []domain.ThreadSubscription, ordinals []int, ok bool, err error) {
 	if err := source.Retain(); err != nil {
-		return nil, nil, false, err
+		return nil, nil, nil, false, err
 	}
 	read := &issueHotInputs{store: r.owner.store, source: source}
 	r.owner.release = append(r.owner.release, read.close)
-	issues := map[string]bool{r.write.IssueID: true}
-	if err := read.selectSlice(ctx, "threadSubscriptions", func(record metadataLogicalNode) (bool, error) {
-		return issueHotMatches(ctx, record, "IssueID", issues)
-	}); err != nil {
-		return nil, nil, false, err
+	ordinals, err = read.selectDiscussionThread(ctx, r.write.IssueID, r.subscriptionThread)
+	if err != nil {
+		return nil, nil, nil, false, err
 	}
 	installed = read.data.ThreadSubscriptions
-	var current []domain.ThreadSubscription
-	for _, item := range installed {
-		if slices.Contains(r.subscriptionThreads, item.CommentID) {
-			current = append(current, item)
-		}
-	}
 	byID := func(a, b domain.ThreadSubscription) int { return strings.Compare(a.ID, b.ID) }
-	slices.SortFunc(current, byID)
-	if len(current) != len(before) || len(before) > 0 && !reflect.DeepEqual(current, slices.SortedFunc(slices.Values(before), byID)) {
-		return nil, nil, false, nil
+	if len(installed) != len(before) || len(before) > 0 && !reflect.DeepEqual(slices.SortedFunc(slices.Values(installed), byID), before) {
+		return nil, nil, nil, false, nil
 	}
 	values := make(map[string]domain.ThreadSubscription, len(next))
 	for _, item := range next {
 		values[item.ID] = item
 	}
-	loaded := make(map[string]bool, len(before))
-	for _, item := range before {
-		loaded[item.ID] = true
-	}
 	for _, item := range installed {
 		if value, found := values[item.ID]; found {
-			item = value
 			delete(values, item.ID)
-		} else if loaded[item.ID] {
-			continue
+			updated = append(updated, value)
 		}
-		updated = append(updated, item)
 	}
 	for _, id := range slices.Sorted(maps.Keys(values)) {
 		updated = append(updated, values[id])
 	}
-	return installed, updated, true, nil
+	return installed, updated, ordinals, true, nil
 }

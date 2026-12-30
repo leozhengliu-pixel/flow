@@ -237,20 +237,23 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 					return err
 				}
 			}
-			data.Viewer = mutationInputActor(actor)
-			access := &DocumentRead{owner: attempt.owner}
-			if err := access.documentProjectionRows(ctx, []string{"role", "status"},
-				`FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, data.Workspace.ID, actor.ID); err != nil {
-				return PreWriteDatabaseError(err)
-			}
-			role, err := s.mutationWorkspaceRole(ctx, data.Workspace.ID, actor.ID)
-			if err != nil {
-				if refreshCreation && errors.Is(err, ErrAuthForbidden) {
-					countCommentRefusal("membership")
+			// Deletions read the role under a shared membership lock below.
+			if eventType != "comment.deleted" {
+				data.Viewer = mutationInputActor(actor)
+				access := &DocumentRead{owner: attempt.owner}
+				if err := access.documentProjectionRows(ctx, []string{"role", "status"},
+					`FROM workspace_memberships WHERE workspace_id=? AND user_id=?`, data.Workspace.ID, actor.ID); err != nil {
+					return PreWriteDatabaseError(err)
 				}
-				return err
+				role, err := s.mutationWorkspaceRole(ctx, data.Workspace.ID, actor.ID)
+				if err != nil {
+					if refreshCreation && errors.Is(err, ErrAuthForbidden) {
+						countCommentRefusal("membership")
+					}
+					return err
+				}
+				data.ViewerRole = role
 			}
-			data.ViewerRole = role
 		}
 		traceLoadMark(ctx, "actor")
 		options := s.recordTxOptions()
@@ -321,7 +324,25 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 				return err
 			}
 		}
-		if !snapshot && tx.dialect != "sqlite" && (eventType == "comment.thread_subscription" || eventType == "comment.deleted") {
+		thread := &discussionWriteInputs{
+			boundedDiscussionAttempt: attempt,
+			small:                    newSmallRecordAttempt(s, tx, attempt.owner, workspace, baseStamp, source),
+			write:                    &DiscussionWrite{IssueID: ids[0], CommentID: discussion.CommentID},
+			event:                    eventType,
+		}
+		if edit := discussion.Edit; eventType == "comment.updated" && edit != nil {
+			thread.write.Text, thread.write.BodyData = edit.Text, edit.BodyData
+			thread.write.MentionsOnly, thread.write.BuildSummary = edit.MentionsOnly, edit.BuildSummary
+			thread.plainEdit = edit.PlainEdit
+		}
+		if eventType == "comment.deleted" {
+			if actor, ok := actorFromContext(ctx); ok {
+				if err := thread.small.loadActorRole(ctx, &data, actor); err != nil {
+					return err
+				}
+			}
+		}
+		if !snapshot && tx.dialect != "sqlite" && thread.editsSubscriptions() {
 			// Follow the session writer's thread selection before taking the issue.
 			// Inline and first subscriptions instead need the root itself.
 			backed := func() (bool, error) {
@@ -340,12 +361,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 				}
 			}
 			if split {
-				thread := discussionWriteInputs{
-					boundedDiscussionAttempt: attempt,
-					small:                    newSmallRecordAttempt(s, tx, attempt.owner, workspace, baseStamp, source),
-					write:                    &DiscussionWrite{IssueID: ids[0], CommentID: discussion.CommentID},
-					event:                    eventType, split: map[string]bool{"threadSubscriptions": true},
-				}
+				thread.split = map[string]bool{"threadSubscriptions": true}
 				if _, err := thread.lockSubscriptions(ctx); err != nil {
 					return err
 				}
@@ -419,14 +435,33 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			stored[id] = record.raw
 		}
 		traceLoadMark(ctx, "issue")
-		data.Comments, err = attempt.rows.loadDiscussionComment(ctx, ids[0], discussion.CommentID)
-		if err != nil {
-			return err
+		// Generic callbacks without an edit declaration can still merge
+		// arbitrary inbox rows. REST edits and resolutions have known inputs.
+		scoped := !thread.notifies() || thread.mentionsOnly() || eventType == "comment.resolved" || eventType == "comment.unresolved"
+		var audience map[string]bool
+		if scoped {
+			if err := source.Retain(); err != nil {
+				return err
+			}
+			attempt.inputs = &issueHotInputs{store: s, source: source}
+			data.Comments = map[string][]domain.Comment{}
+			audience = map[string]bool{}
+			if err := thread.loadThread(ctx, thread.write.Text, thread.addRecipient(ctx, audience)); err != nil {
+				return err
+			}
+			delete(audience, data.Viewer.ID)
+			if thread.ordinals != nil {
+				ctx = context.WithValue(ctx, discussionThreadOrdinalsKey{}, thread.ordinals)
+			}
+		} else {
+			data.Comments, err = attempt.rows.loadDiscussionComment(ctx, ids[0], discussion.CommentID)
+			if err != nil {
+				return err
+			}
 		}
 		commentCount := len(data.Comments[ids[0]])
 		data.Activities = map[string][]domain.ActivityEvent{}
 		traceLoadMark(ctx, "discussion")
-		var audience map[string]bool
 		if creation != nil {
 			if err := source.Retain(); err != nil {
 				return err
@@ -453,10 +488,10 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		fallback := !snapshot && merge != nil
 		var preimages [][]byte
 		var groups, channels int
-		if !snapshot {
+		if !snapshot && thread.notifies() {
 			tx.beginIssueInbox()
 		}
-		if !multi {
+		if !multi && (!scoped || len(audience) > 0) {
 			start := len(attempt.rows.discussion.raw)
 			notifications, err := attempt.rows.activeDiscussionNotifications(ctx, ids[0], audience)
 			if err != nil {
@@ -483,7 +518,12 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			}
 			traceLoadMark(ctx, "notification_records")
 		}
-		if creation == nil {
+		if scoped {
+			if err := thread.loadReferences(ctx, audience); err != nil {
+				return err
+			}
+			traceLoadMark(ctx, "metadata_inputs")
+		} else if creation == nil {
 			attempt.inputs, err = s.loadIssueDiscussionInputs(ctx, workspace, &data)
 			if err != nil {
 				return err
@@ -533,7 +573,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 				data.Issues = append(data.Issues, parent.issue)
 			}
 		}
-		if err := attempt.reserveCallback(ctx, data, payload); err != nil {
+		if err := thread.reserveDiscussionCallback(ctx, payload); err != nil {
 			return err
 		}
 		metadataInput := collectionMetadata(data)
@@ -637,7 +677,9 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			if err := attempt.persistNativeNotifications(ctx, tx, workspace, ids[0], groups, channels, nil, true); err != nil {
 				return err
 			}
-		} else {
+		} else if eventType != "comment.thread_subscription" {
+			// Subscription callbacks receive parent headers only. Their
+			// changes belong to the metadata publication below.
 			if err := persistDiscussion(ctx, tx, workspace, ids[0], commentID, data); err != nil {
 				return err
 			}
