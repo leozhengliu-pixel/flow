@@ -248,7 +248,7 @@ func (s *server) internalProjectTool(ctx context.Context, actor mcpActor, name s
 			}
 		}
 	}
-	items, next, err := s.store.InternalProjectPage(ctx, access, start, intArg(args, "limit", 50), filter)
+	items, next, err := s.store.InternalProjectPage(ctx, access, start, listPageSize(nil, intArg(args, "limit", 50)), filter)
 	if err != nil {
 		return nil, true, err
 	}

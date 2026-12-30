@@ -105,7 +105,7 @@ export function useProjectsViewState(projects: ProjectPageItem[], { initial, pro
     grouping: state.display.grouping,
     manualOrdering: state.display.ordering === 'Manual',
     onSelectionChange: selectedIds => setState(current => ({ ...current, selectedIds })),
-    onSort: (column, direction) => { setFollowsDefault(false); setState(current => ({ ...current, display: { ...current.display, ordering: orderingForColumn(column), orderingDirection: direction }, sort: { column, direction } })) },
+    onSort: (column, direction) => { setFollowsDefault(false); setState(current => ({ ...current, display: { ...current.display, ordering: orderingByColumn[column], orderingDirection: direction }, sort: { column, direction } })) },
     selectedIds: state.selectedIds,
     sort: state.sort,
     visibleProperties: state.display.properties,
@@ -169,16 +169,18 @@ export function groupProjectsForView(projects: ProjectPageItem[], state: Project
   const choices = labelGroupOptions({ teams: [...(context.teams?.values() ?? [])], labelGroups: context.labelGroups }, 'project')
   const primaryGroupId = display.labelGroupId ?? choices[0]?.id
   const board = display.layout === 'board'
-  const primary = makeGroups(visible, display.grouping, display.showEmptyGroups, projectStatuses, { ...context, labelGroupId: primaryGroupId, noneFirst: board })
+  const primary = makeGroups(visible, display.grouping, display.showEmptyGroups, projectStatuses, { ...context, labelGroupId: primaryGroupId, noneFirst: board }, display.groupOrder === 'desc')
   if (display.groupOrder === 'desc') primary.reverse()
   const subLabelGroupId = display.subLabelGroupId ?? defaultSubLabelGroupId({ grouping: display.grouping === 'Label group' ? 'labelGroup' : display.grouping, labelGroupId: primaryGroupId }, choices)
   // Two label-group levels are allowed when they bucket by different groups.
   const sameLevel = display.subGrouping === display.grouping && !(display.grouping === 'Label group' && subLabelGroupId !== primaryGroupId)
-  const shouldSubgroup = display.subGrouping !== 'No grouping' && !sameLevel
+  const shouldSubgroup = display.grouping !== 'No grouping' && display.subGrouping !== 'No grouping' && !sameLevel
   const includeEmptyRows = board ? Boolean(display.showEmptyRows) : display.showEmptyGroups
 
   return primary.map(group => {
-    const orderedProjects = orderProjects(group.projects, state.display.ordering, state.display.orderingDirection, projectStatuses, relevanceViewer)
+    // Sort dated rows once, within their final bucket, so descending ties reverse only once.
+    const orderedProjects = shouldSubgroup && isDateOrdering(display.ordering) ? group.projects
+      : orderProjects(group.projects, display.ordering, display.orderingDirection, projectStatuses, relevanceViewer)
     if (!shouldSubgroup) return { ...group, projects: orderedProjects }
     return {
       ...group,
@@ -209,7 +211,7 @@ function includeProject(project: ProjectPageItem, window: ProjectsDisplaySetting
 type GroupingScope = ProjectGroupingContext & { labelGroupId?: string; noneFirst?: boolean }
 type GroupDescriptor = Omit<ProjectDataGroup, 'projects'>
 
-function makeGroups(projects: ProjectPageItem[], grouping: string, includeEmpty: boolean, projectStatuses: ProjectStatus[], scope: GroupingScope = {}): ProjectDataGroup[] {
+function makeGroups(projects: ProjectPageItem[], grouping: string, includeEmpty: boolean, projectStatuses: ProjectStatus[], scope: GroupingScope = {}, descending = false): ProjectDataGroup[] {
   if (grouping === 'No grouping') return [{ id: 'all-projects', name: 'All projects', projects }]
   const buckets = new Map<string, ProjectDataGroup>()
   projects.forEach(project => {
@@ -222,7 +224,10 @@ function makeGroups(projects: ProjectPageItem[], grouping: string, includeEmpty:
   })
   const defaults = includeEmpty ? emptyGroupsFor(projects, grouping, projectStatuses, scope) : []
   defaults.forEach(group => { if (!buckets.has(group.id)) buckets.set(group.id, group) })
-  return [...buckets.values()].sort((left, right) => groupOrder(left, right, grouping, projectStatuses))
+  return [...buckets.values()].sort((left, right) => {
+    if (grouping === 'Start date' || grouping === 'Target date') return compareDates(left.rank, right.rank, descending)
+    return groupOrder(left, right, grouping, projectStatuses)
+  })
 }
 
 const STATUS_TYPE_NAMES: Record<string, string> = { backlog: 'Backlog', planned: 'Planned', started: 'Started', paused: 'Paused', completed: 'Completed', canceled: 'Canceled' }
@@ -290,8 +295,8 @@ function descriptorFor(project: ProjectPageItem, grouping: string, projectStatus
   }
   if (grouping === 'Lead') return project.lead ? { id: `lead-${project.lead.id}`, name: project.lead.name, color: '#8e8e94' } : { id: 'lead-none', name: 'No lead', color: '#6b6b70' }
   if (grouping === 'Member') return project.lead ? { id: `member-${project.lead.id}`, name: project.lead.name, color: '#8e8e94' } : { id: 'member-none', name: 'No members', color: '#6b6b70' }
-  if (grouping === 'Start date') return { id: `start-${project.startDate ?? 'none'}`, name: project.startDate ?? 'No start date', color: '#8e8e94' }
-  if (grouping === 'Target date') return { id: `target-${project.targetDate ?? 'none'}`, name: project.targetDate ?? 'No target date', color: '#8e8e94' }
+  if (grouping === 'Start date') return { id: `start-${project.startDate ?? 'none'}`, name: project.startDate ?? 'No start date', rank: project.rawStartDate?.slice(0, 7), color: '#8e8e94' }
+  if (grouping === 'Target date') return { id: `target-${project.targetDate ?? 'none'}`, name: project.targetDate ?? 'No target date', rank: project.rawTargetDate?.slice(0, 7), color: '#8e8e94' }
   if (grouping === 'Team') return project.team ? { id: `team-${project.team.id}`, name: project.team.name, color: '#8e8e94' } : { id: 'team-none', name: 'No team', color: '#6b6b70' }
   return { id: 'all-projects', name: 'All projects' }
 }
@@ -330,8 +335,36 @@ function orderProjects(projects: ProjectPageItem[], ordering: string, direction:
     const byId = new Map(projects.map(project => [project.id, project]))
     return ranked.map(item => byId.get(item.id)!).filter(Boolean)
   }
-  const result = [...projects].sort((left, right) => compare(left, right, ordering, projectStatuses))
-  return direction === 'desc' ? result.reverse() : result
+  const descending = direction === 'desc'
+  const result = [...projects].sort((left, right) => {
+    if (isDateOrdering(ordering)) return compareDates(orderDate(left, ordering), orderDate(right, ordering), descending, ordering === 'Health updated')
+    return compare(left, right, ordering, projectStatuses)
+  })
+  return descending ? result.reverse() : result
+}
+
+function isDateOrdering(ordering: string) {
+  return ordering === 'Start date' || ordering === 'Target date' || ordering === 'Health updated'
+}
+
+function orderDate(project: ProjectPageItem, ordering: string) {
+  // The picker stores the first day of a start period and the last day of a target period.
+  if (ordering === 'Start date') return project.rawStartDate
+  if (ordering === 'Target date') return project.rawTargetDate
+  return project.healthUpdatedAt
+}
+
+function compareDates(left: string | undefined, right: string | undefined, descending: boolean, instant = false) {
+  // The caller reverses the stable sort for descending order, including ties.
+  if (!left || !right) return (Number(!left) - Number(!right)) * (descending ? -1 : 1)
+  if (instant) {
+    // Date.parse accounts for UTC offsets but truncates fractions to milliseconds.
+    const millis = Date.parse(left) - Date.parse(right)
+    if (millis) return millis
+    const nanos = (time: string) => Number((time.match(/\.(\d+)/)?.[1] ?? '').padEnd(9, '0'))
+    return nanos(left) - nanos(right)
+  }
+  return left < right ? -1 : left > right ? 1 : 0
 }
 
 function compare(left: ProjectPageItem, right: ProjectPageItem, ordering: string, projectStatuses: ProjectStatus[]) {
@@ -344,9 +377,6 @@ function sortValue(project: ProjectPageItem, ordering: string, projectStatuses: 
   if (ordering === 'Manual') return project.position ?? 0
   if (ordering === 'Priority') return ({ urgent: 0, high: 1, medium: 2, low: 3, none: 4 })[project.priority]
   if (ordering === 'Health') return ({ 'on-track': 0, 'at-risk': 1, 'off-track': 2, 'no-update': 3 })[project.health]
-  if (ordering === 'Health updated') return ({ 'on-track': 0, 'at-risk': 1, 'off-track': 2, 'no-update': 3 })[project.health]
-  if (ordering === 'Start date') return project.startDate ?? '9999-12-31'
-  if (ordering === 'Target date') return project.targetDate ?? '9999-12-31'
   if (ordering === 'Created') return project.createdAt ?? ''
   if (ordering === 'Updated') return project.updatedAt ?? ''
   // The reference app's customer orderings: most customers / revenue / important customers first (descending by default).
@@ -361,18 +391,14 @@ function sortValue(project: ProjectPageItem, ordering: string, projectStatuses: 
   return project.name
 }
 
-function sortForOrdering({ ordering, orderingDirection: direction }: ProjectsDisplaySettings): ProjectHeaderSort {
-  if (ordering === 'Priority') return { column: 'priority', direction }
-  if (ordering === 'Health' || ordering === 'Health updated') return { column: 'health', direction }
-  if (ordering === 'Target date') return { column: 'targetDate', direction }
-  if (ordering === 'Status') return { column: 'status', direction }
-  if (ordering === 'Name') return { column: 'name', direction }
-  return { column: null, direction }
+const orderingByColumn: Record<ProjectSortColumn, string> = {
+  name: 'Name', health: 'Health', healthUpdated: 'Health updated', priority: 'Priority',
+  startDate: 'Start date', targetDate: 'Target date', status: 'Status',
 }
 
-function orderingForColumn(column: ProjectSortColumn) {
-  if (column === 'targetDate') return 'Target date'
-  return column[0].toUpperCase() + column.slice(1)
+function sortForOrdering(display: ProjectsDisplaySettings): ProjectHeaderSort {
+  const column = (Object.keys(orderingByColumn) as ProjectSortColumn[]).find(key => orderingByColumn[key] === display.ordering)
+  return { column: column ?? null, direction: display.orderingDirection }
 }
 
 function priorityName(priority: ProjectPageItem['priority']) { return ({ urgent: 'Urgent', high: 'High', medium: 'Medium', low: 'Low', none: 'No priority' } as const)[priority] }

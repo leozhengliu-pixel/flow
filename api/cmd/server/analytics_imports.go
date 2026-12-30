@@ -27,9 +27,7 @@ func writeArrayPage[T any](w http.ResponseWriter, r *http.Request, values []T) {
 
 func arrayPageArgs(r *http.Request) (offset, limit int) {
 	limit, _ = strconv.Atoi(r.URL.Query().Get("limit"))
-	if limit < 1 || limit > 100 {
-		limit = 50
-	}
+	limit = listPageSize(r, limit, 50)
 	if raw := r.URL.Query().Get("cursor"); raw != "" {
 		if decoded, err := base64.RawURLEncoding.DecodeString(raw); err == nil {
 			offset, _ = strconv.Atoi(string(decoded))
@@ -117,6 +115,7 @@ func (s *server) retryImport(w http.ResponseWriter, r *http.Request) {
 		job.RowErrors = []domain.ImportRowError{}
 		job.Checkpoint = 0
 		job.Error = ""
+		job.SuggestedRows = 0
 		job.RetryCount++
 		job.UpdatedAt = time.Now().UTC()
 		updated = *job
@@ -144,6 +143,7 @@ func (s *server) resumeImport(w http.ResponseWriter, r *http.Request) {
 		}
 		job.Status = "mapping"
 		job.Error = ""
+		job.SuggestedRows = 0
 		job.UpdatedAt = time.Now().UTC()
 		updated = *job
 		appendAudit(data, "resumed", "import", id, map[string]any{"checkpoint": job.Checkpoint})
@@ -163,9 +163,7 @@ func (s *server) listExports(w http.ResponseWriter, r *http.Request) {
 			defer read.Close()
 		}
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-		if limit < 1 || limit > 100 {
-			limit = 50
-		}
+		limit = listPageSize(r, limit, 50)
 		offset := 0
 		if raw := r.URL.Query().Get("cursor"); raw != "" {
 			if decoded, err := base64.RawURLEncoding.DecodeString(raw); err == nil {

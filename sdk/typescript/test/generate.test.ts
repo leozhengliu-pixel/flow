@@ -13,6 +13,10 @@ describe('generated code', () => {
     expect(operations).not.toHaveProperty('postIdentityProvidersIdVerify')
   })
 
+  it('keeps Inbox pagination internal when the unread count is optional', () => {
+    expect(operations).not.toHaveProperty('getNotifications')
+  })
+
   it('covers the typed operations the client relies on', () => {
     for (const name of ['getViewer', 'getIssueRecords', 'postIssues', 'putCustomers', 'postIssuesIdLinkAttachments', 'postFiles', 'getFilesSign'] as const) {
       expect(operations[name]).toBeDefined()

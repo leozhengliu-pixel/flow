@@ -403,9 +403,20 @@ func (s *SQLiteStore) memberDirectoryApplication(ctx context.Context, id string,
 	return domain.User{ID: application.UserID, Name: application.Name, DisplayName: application.Name}, nil
 }
 
+// Only the matching application in the same directory snapshot may reuse the bytes.
+type projectInstallationKey struct{}
+type projectInstallation struct {
+	tx  *sqlTx
+	id  string
+	raw []byte
+}
+
 // The callers admit scratch for a chunk before opening the read snapshot.
 // Small installations can serve the parser's repeated reads from that chunk.
 func (s *SQLiteStore) applicationInstallationInput(ctx context.Context, tx *sqlTx, id string) (io.ReaderAt, int64, error) {
+	if app, ok := ctx.Value(projectInstallationKey{}).(projectInstallation); ok && app.tx == tx && app.id == id && app.raw != nil {
+		return bytes.NewReader(app.raw), int64(len(app.raw)), nil
+	}
 	var size int64
 	var raw []byte
 	length := s.attachmentBytes("data")

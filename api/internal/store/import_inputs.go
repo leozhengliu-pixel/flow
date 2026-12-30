@@ -11,6 +11,38 @@ import (
 	"flow/api/internal/domain"
 )
 
+func (s *SQLiteStore) ImportWriteLimits() (transactionBytes, searchChars int) {
+	return s.db.maxTransactionBytes, s.db.searchMaxChars
+}
+
+// MinimumImportIssueBytes counts the mandatory columns with the shortest
+// timestamps, empty display fields and no optional mappings. The caller adds
+// title, description and capped search text. Leave shared work out entirely.
+func MinimumImportIssueBytes(team, owner, job string) int {
+	actor := domain.User{ID: owner, Active: true, EmailVerified: true}
+	issue := domain.Issue{ID: "issue_1", Identifier: "-1", Team: domain.Team{ID: team}, Creator: actor,
+		Assignee: &domain.User{Active: true, EmailVerified: true}, SubscriberIDs: []string{owner}}
+	values, err := issueRecordValues("", issue)
+	if err != nil {
+		return 0
+	}
+	// The activity batch charges the same statement text as point writes.
+	activity, err := contentRecordRowFor("", "activity", issue.ID, domain.ActivityEvent{
+		ID: "activity_", Type: "issue.imported", Actor: actor, Metadata: domain.ActivityMetadata{"importId": job},
+	})
+	if err != nil {
+		return 0
+	}
+	history, err := contentRecordRowFor("", issueFieldHistoryKind, issue.ID, nextIssueFieldHistory(issue.ID, issue.UpdatedAt, 0, 1, nil))
+	if err != nil {
+		return 0
+	}
+	return statementWriteBytes(issueRecordValuesSQL, values) +
+		statementWriteBytes(contentRecordTuple, history.args()) +
+		statementWriteBytes(contentRecordUpsertPrefix+contentRecordTuple+contentRecordUpsertSuffix, activity.args()) +
+		statementWriteBytes(issueActorUpsertPrefix+issueActorTuple+issueActorUpsertSuffix+activityCycleDelete, []any{issue.ID, owner, activity.actorAt})
+}
+
 type importInput struct {
 	ID        string              `json:"id"`
 	Rows      []map[string]string `json:"rows,omitempty"`

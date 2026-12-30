@@ -57,6 +57,11 @@ wins over the chart's value. Empty when there is no file to render.
 */ -}}
 {{- define "flow.config.file" -}}
 {{- $file := deepCopy (default dict .Values.config.file) -}}
+{{- with (default dict $file.server).listReads -}}
+{{- if ge (int64 (default 1700000 .signal)) (int64 (default 4200000 .refusal)) -}}
+{{- fail "server.listReads signal must be below refusal" -}}
+{{- end -}}
+{{- end -}}
 {{- with .Values.storage.uploadMaxBytes -}}
 {{- $server := default dict $file.server -}}
 {{- $storage := default dict $server.storage -}}

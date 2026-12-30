@@ -179,7 +179,7 @@ func readCommentDeliveryKeys(ctx context.Context, tx *sqlTx, query string, args 
 
 // Insert only. A competing writer that filled an absent key requires a
 // fresh selection, including the delivery keys of the winning group.
-func insertInboxRow(ctx context.Context, tx *sqlTx, workspace, kind, resource, id string, item any, store *SQLiteStore) error {
+func insertInboxRow(ctx context.Context, tx *sqlTx, workspace, kind, resource, id string, item any, store *SQLiteStore, batch *issueContentBatch) error {
 	owner := &ResourceRead{store: store}
 	defer owner.Close()
 	raw, err := encodeOwnedMetadataValue(ctx, owner, item)
@@ -199,6 +199,17 @@ func insertInboxRow(ctx context.Context, tx *sqlTx, workspace, kind, resource, i
 	}
 	if row.id == "" || row.id != id || StripNUL(resource) != resource {
 		return ErrBoundedMetadataCoverage
+	}
+	if batch != nil && batch.limit > 1 {
+		// Each page has one resource and kind. The shared upsert writer
+		// coalesces repeated keys, but inserts require a fresh selection.
+		for i := range batch.rows {
+			if batch.rows[i].id == id {
+				return ErrConcurrentWrite
+			}
+		}
+		row.insertOnly = true
+		return batch.add(ctx, tx, row)
 	}
 	if _, err := tx.ExecContext(ctx, contentRecordUpsertPrefix+contentRecordTuple, row.args()...); err != nil {
 		var my *mysql.MySQLError
@@ -355,7 +366,7 @@ func (r *boundedDiscussionAttempt) mergeNativeNotifications(ctx context.Context,
 	if err := r.reserveValue(ctx, data.NotificationDeliveries); err != nil {
 		return err
 	}
-	return r.persistNativeNotifications(ctx, tx, workspace, issue, base, deliveries)
+	return r.persistNativeNotifications(ctx, tx, workspace, issue, base, deliveries, nil, true)
 }
 
 // The fallback owns its issue row, but not notification state or worker
@@ -455,51 +466,90 @@ func (r *boundedDiscussionAttempt) lockFallbackPreimages(ctx context.Context, tx
 	return conflict
 }
 
-func (r *boundedDiscussionAttempt) persistNativeNotifications(ctx context.Context, tx *sqlTx, workspace, issue string, base, deliveries int) error {
+func (r *boundedDiscussionAttempt) persistNativeNotifications(ctx context.Context, tx *sqlTx, workspace, issue string, base, deliveries int, verified [][]byte, groupInserts bool) error {
 	data, store := r.data, r.owner.store
 	if len(data.Notifications) < base || len(data.NotificationDeliveries) < deliveries {
 		return ErrBoundedMetadataCoverage
 	}
-	var err error
 	// The native merge only updates or appends. Persist comment and activity
 	// first as before. No callback observes this temporary restricted copy.
 	content := domain.Bootstrap{Comments: data.Comments, Activities: data.Activities}
 	if err := persistDiscussion(ctx, tx, workspace, issue, "", content); err != nil {
 		return err
 	}
-	for i, n := range data.Notifications {
-		if i < base {
-			_, hash, hashErr := contentRecordHash(n)
-			if hashErr != nil {
-				return hashErr
+	// The optional page owns one existing prefix only. Flush and release
+	// it before an insert or a change of kind.
+	update := func(kind, resource string, offset, count int, at func(int) (string, any)) error {
+		writeCtx := ctx
+		if verified != nil {
+			writeCtx = context.WithValue(ctx, legacyContentWriteBudgetKey{}, store)
+		}
+		batch, release := issueContentPage(writeCtx, verified != nil && count > 1)
+		defer release()
+		if batch != nil {
+			batch.commentInbox = true
+			writeCtx = context.WithValue(writeCtx, issueContentPageKey{}, batch)
+		}
+		for i := range count {
+			id, item := at(i)
+			_, hash, err := contentRecordHash(item)
+			if err != nil {
+				return err
 			}
-			if tx.issueInbox.content["notification"][contentRecordKey{issue, n.ID}].loaded == hash {
+			if tx.issueInbox.content[kind][contentRecordKey{resource, id}].loaded == hash {
 				continue
 			}
-			err = writeContentRecord(ctx, tx, workspace, "notification", issue, n)
-		} else {
-			err = insertInboxRow(ctx, tx, workspace, "notification", issue, n.ID, n, store)
-		}
-		if err != nil {
-			return err
-		}
-	}
-	for i, d := range data.NotificationDeliveries {
-		if i < deliveries {
-			_, hash, hashErr := contentRecordHash(d)
-			if hashErr != nil {
-				return hashErr
-			}
-			if tx.issueInbox.content["delivery"][contentRecordKey{"", d.ID}].loaded == hash {
+			if verified == nil {
+				if err := writeContentRecord(ctx, tx, workspace, kind, resource, item); err != nil {
+					return err
+				}
 				continue
 			}
-			err = writeContentRecord(ctx, tx, workspace, "delivery", "", d)
-		} else {
-			err = insertInboxRow(ctx, tx, workspace, "delivery", "", d.ID, d, store)
+			before := lockedContentRow{exists: true, raw: verified[offset+i], versionUnknown: true, batch: batch}
+			write := func() error { return writeContentRecord(writeCtx, tx, workspace, kind, resource, item, before) }
+			if err := batch.writeRow(writeCtx, tx, release, write); err != nil {
+				return err
+			}
 		}
-		if err != nil {
-			return err
-		}
+		return batch.flush(writeCtx, tx)
 	}
-	return nil
+	insert := func(kind, resource string, count int, at func(int) (string, any)) error {
+		writeCtx := context.WithValue(ctx, legacyContentWriteBudgetKey{}, store)
+		batch, release := issueContentPage(writeCtx, groupInserts && count > 1)
+		defer release()
+		if batch != nil {
+			batch.commentInbox = true
+			writeCtx = context.WithValue(writeCtx, issueContentPageKey{}, batch)
+		}
+		for i := range count {
+			id, item := at(i)
+			write := func() error { return insertInboxRow(writeCtx, tx, workspace, kind, resource, id, item, store, batch) }
+			if err := batch.writeRow(writeCtx, tx, release, write); err != nil {
+				return err
+			}
+		}
+		return batch.flush(writeCtx, tx)
+	}
+	if err := update("notification", issue, 0, base, func(i int) (string, any) {
+		n := data.Notifications[i]
+		return n.ID, n
+	}); err != nil {
+		return err
+	}
+	if err := insert("notification", issue, len(data.Notifications)-base, func(i int) (string, any) {
+		n := data.Notifications[base+i]
+		return n.ID, n
+	}); err != nil {
+		return err
+	}
+	if err := update("delivery", "", base, deliveries, func(i int) (string, any) {
+		d := data.NotificationDeliveries[i]
+		return d.ID, d
+	}); err != nil {
+		return err
+	}
+	return insert("delivery", "", len(data.NotificationDeliveries)-deliveries, func(i int) (string, any) {
+		d := data.NotificationDeliveries[deliveries+i]
+		return d.ID, d
+	})
 }

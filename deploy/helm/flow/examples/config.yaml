@@ -15,6 +15,7 @@ version: 1
 # a key wins over the chart's value for the same variable; the keys marked
 # "not with Helm" follow from the chart's Pod and stay commented out there.
 server:
+  listReads: {windowSeconds: 600, signal: 1700000, refusal: 4200000, refuse: false}
   appUrl: https://flow.example.com          # FLOW_APP_URL
   # httpAddr: ":8080"                       # FLOW_HTTP_ADDR (not with Helm: port 8080)
   log:

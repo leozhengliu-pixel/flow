@@ -11,6 +11,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"flow/api/internal/domain"
@@ -805,6 +806,10 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 			return err
 		}
 	}
+	if w.input.StateID != nil && original.State.ID != w.result.State.ID {
+		inbox.owner = &ResourceRead{store: s}
+		defer inbox.owner.Close()
+	}
 	notifications, deliveries, err := inbox.lockChanged(ctx, tx, w.workspace, metadata.Notifications, metadata.NotificationDeliveries)
 	if err != nil {
 		return err
@@ -829,15 +834,9 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 		return err
 	}
 
-	writeCtx := withIssueRecordWriteAdmission(ctx, s)
-	for _, issue := range changed {
-		if err := s.writeIssueRecordLocked(writeCtx, tx, w.workspace, issue, prior, metadata); err != nil {
-			return err
-		}
-		w.written = append(w.written, issue.ID)
-		if issue.ID != w.id && issue.Version != previous[issue.ID].Version {
-			w.affected = append(w.affected, domain.IssueVersion{ID: issue.ID, Version: issue.Version})
-		}
+	writeCtx := withIssueRecordWriteAdmission(context.WithValue(ctx, inboxGroupLockKey{}, &inbox), s)
+	if err := w.persistChanges(writeCtx, tx, prior, metadata, previous, changed); err != nil {
+		return err
 	}
 	// Only the decoded issues are needed for activity history and publication.
 	clear(locked)
@@ -849,18 +848,8 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 			return err
 		}
 	}
-	for resource, items := range metadata.Activities {
-		for _, item := range items {
-			if head, exists := metadata.ActivityHistoryHeads[resource]; exists && item.ID == head.ID {
-				delete(metadata.ActivityHistoryHeads, resource)
-				if reflect.DeepEqual(head, item) {
-					continue
-				}
-			}
-			if err := writeContentRecord(writeCtx, tx, w.workspace, "activity", resource, item); err != nil {
-				return err
-			}
-		}
+	if err := writeIssueActivities(writeCtx, tx, w.workspace, metadata.Activities, metadata.ActivityHistoryHeads); err != nil {
+		return err
 	}
 	for resource, head := range metadata.ActivityHistoryHeads {
 		if head.Type != "issue.updated" || !hasIssueActivityChanges(head.Metadata) {
@@ -870,15 +859,8 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 			return err
 		}
 	}
-	for _, item := range notifications {
-		if err := writeContentRecord(writeCtx, tx, w.workspace, "notification", cmp.Or(item.IssueID, item.SourceID), item); err != nil {
-			return err
-		}
-	}
-	for _, delivery := range deliveries {
-		if err := writeContentRecord(writeCtx, tx, w.workspace, "delivery", "", delivery); err != nil {
-			return err
-		}
+	if err := inbox.writeChanged(writeCtx, tx, w.workspace, notifications, deliveries); err != nil {
+		return err
 	}
 	if err := writeMetadataRecordUpserts(ctx, tx, w.workspace, scopes); err != nil {
 		return err
@@ -936,6 +918,71 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 		// The installed copy lacks the documents that moved with the issue.
 		s.markUnpublished(w.workspace)
 		s.dropMetadataCache(ctx, w.workspace)
+	}
+	return nil
+}
+
+func (w *issueRowWrite) persistChanges(writeCtx context.Context, tx *sqlTx, prior lockedIssueRows, metadata domain.Bootstrap, previous map[string]domain.Issue, changed []domain.Issue) error {
+	s, locked := w.store, prior.rows
+	// Only a status transition with distinct, unchanged locked preimages
+	// can prepare history without another issue lock after the epoch.
+	group := len(changed) > 1 && w.input.StateID != nil && tx.expectedEpoch == nil && prior.writes == tx.metadataWrites &&
+		reflect.DeepEqual(w.input, domain.IssueUpdateInput{StateID: w.input.StateID, ExpectedVersion: w.input.ExpectedVersion})
+	drop, _ := writeCtx.Value(issueFamilyWorkKey{}).(func())
+	var scratch int
+	if group {
+		seen := make(map[string]bool, len(changed))
+		for _, issue := range changed {
+			old := previous[issue.ID]
+			if seen[issue.ID] || old.ID != issue.ID || len(locked[issue.ID]) == 0 || len(locked[issue.ID]) > 64<<10 ||
+				issue.Version != old.Version+1 || old.State.ID == issue.State.ID || issue.State.Type != "completed" && issue.State.Type != "canceled" {
+				group = false
+				break
+			}
+			work, err := metadataRecordEncodingWork(writeCtx, reflect.ValueOf(issue))
+			decode, decodeErr := issueRecordDecodeWork(writeCtx, locked[issue.ID])
+			if err != nil || decodeErr != nil || work > metadataWorkBytes()/2 || issue.AgentSessionID != old.AgentSessionID {
+				group = false
+				break
+			}
+			scratch = max(scratch, 2*work, int(decode))
+			seen[issue.ID] = true
+		}
+	}
+	group = group && s.issueGroupsFitPacket(writeCtx, tx, w.workspace, changed) && len(locked) != 0
+	if group {
+		// Reserve one row before writing history. An upsert can flush between rows.
+		_, release, err := s.tryMetadataWork(writeCtx, scratch, true)
+		group = err == nil
+		if group {
+			defer release()
+			writeCtx = context.WithValue(writeCtx, issueFamilyWorkKey{}, &resourceReadAllowance{owners: 1, available: uint64(scratch)})
+		}
+	}
+	if group {
+		prepared := context.WithValue(writeCtx, legacyIssueHistoryPreparedKey{}, true)
+		for part := range slices.Chunk(changed, 100) {
+			if err := s.recordIssueFieldHistory(writeCtx, tx, w.workspace, part, locked); err != nil {
+				return err
+			}
+			if _, err := s.writeIssueRecordBatch(prepared, tx, w.workspace, part, metadata, locked); err != nil {
+				return err
+			}
+		}
+	}
+	if drop != nil {
+		drop()
+	}
+	for _, issue := range changed {
+		if !group {
+			if err := s.writeIssueRecordLocked(writeCtx, tx, w.workspace, issue, prior, metadata); err != nil {
+				return err
+			}
+		}
+		w.written = append(w.written, issue.ID)
+		if issue.ID != w.id && issue.Version != previous[issue.ID].Version {
+			w.affected = append(w.affected, domain.IssueVersion{ID: issue.ID, Version: issue.Version})
+		}
 	}
 	return nil
 }
@@ -1016,8 +1063,160 @@ func (w *issueRowWrite) documentScopes(ctx context.Context, tx *sqlTx, rows *iss
 // issueInbox is what the issue's notifications and deliveries were when the
 // callback read them.
 type issueInbox struct {
-	notifications []domain.Notification
-	deliveries    []domain.NotificationDelivery
+	notifications     []domain.Notification
+	deliveries        []domain.NotificationDelivery
+	owner             *ResourceRead
+	notices, channels map[contentRecordKey]lockedContentRow
+}
+
+type issueInboxWriteKey struct{}
+
+func (b *issueInbox) writeChanged(ctx context.Context, tx *sqlTx, workspace string, notifications []domain.Notification, deliveries []domain.NotificationDelivery) error {
+	defer b.owner.Close()
+	ctx = context.WithValue(ctx, issueInboxWriteKey{}, true)
+	var page *issueContentBatch
+	release := func() {}
+	defer func() { release() }()
+	base := context.WithValue(ctx, inboxGroupLockKey{}, true)
+	locked := base
+	// Only a complete set of existing rows can share an upsert page.
+	start := func(count, cached int) {
+		store := issueRecordWriteAdmission(ctx)
+		if count < 2 || count != cached || store == nil || b.owner == nil || b.owner.store != store || store.db != tx.database {
+			return
+		}
+		pageCtx := context.WithValue(base, legacyContentWriteBudgetKey{}, store)
+		page, release = issueContentPage(pageCtx, true)
+		page.commentInbox = true
+		locked = context.WithValue(pageCtx, issueContentPageKey{}, page)
+	}
+	finish := func() error {
+		if page == nil {
+			return nil
+		}
+		err := page.flush(locked, tx)
+		release()
+		page, release, locked = nil, func() {}, base
+		return err
+	}
+	// Consume each comparison once. After a point lookup, another spelling
+	// of the same database key could already have been written.
+	write := func(rows map[contentRecordKey]lockedContentRow, kind, resource, id string, item any) error {
+		key := contentRecordKey{resource, id}
+		row, ok := rows[key]
+		if !ok {
+			if err := finish(); err != nil {
+				return err
+			}
+			clear(rows)
+			return writeContentRecord(ctx, tx, workspace, kind, resource, item)
+		}
+		delete(rows, key)
+		var writes uint64
+		err := page.writeRow(locked, tx, release, func() error {
+			// A retry can follow a successful flush of earlier rows.
+			writes = tx.metadataWrites
+			before := row
+			if page != nil && page.limit > 1 {
+				before.batch = page
+			}
+			return writeContentRecord(locked, tx, workspace, kind, resource, item, before)
+		})
+		if tx.metadataWrites != writes || !errors.Is(err, ErrMetadataWorkBudget) {
+			return err
+		}
+		b.notices, b.channels = nil, nil
+		b.owner.Close()
+		return writeContentRecord(ctx, tx, workspace, kind, resource, item)
+	}
+	writeKind := func(kind string, rows *map[contentRecordKey]lockedContentRow, count int, at func(int) (string, string, any)) error {
+		start(count, len(*rows))
+		probe := page == nil
+		for i := 0; i < count; {
+			resource, id, item := at(i)
+			if probe && len(*rows) == 0 && count-i > 1 {
+				n, err := insertIssueInboxPage(ctx, tx, workspace, kind, resource, i, count, at)
+				if err != nil {
+					return err
+				}
+				if n > 0 {
+					i += n
+					continue
+				}
+				probe = false // Avoid overlapping probes on a run of stored rows.
+			}
+			if err := write(*rows, kind, resource, id, item); err != nil {
+				return err
+			}
+			i++
+		}
+		return finish()
+	}
+	if err := writeKind("notification", &b.notices, len(notifications), func(i int) (string, string, any) {
+		n := notifications[i]
+		return cmp.Or(n.IssueID, n.SourceID), n.ID, n
+	}); err != nil {
+		return err
+	}
+	return writeKind("delivery", &b.channels, len(deliveries), func(i int) (string, string, any) {
+		return "", deliveries[i].ID, deliveries[i]
+	})
+}
+
+// The loaded window cannot prove absence. Check one resource at a time and
+// retain the point comparison for stored keys and ambiguous spellings.
+func insertIssueInboxPage(ctx context.Context, tx *sqlTx, workspace, kind, resource string, start, count int, at func(int) (string, string, any)) (int, error) {
+	store := issueRecordWriteAdmission(ctx)
+	if store == nil || !store.BoundedMetadataEnabled() || store.db != tx.database || resource != "" && !plainContentKey.MatchString(resource) {
+		return 0, nil
+	}
+	ctx = context.WithValue(ctx, legacyContentWriteBudgetKey{}, store)
+	page, release := issueContentPage(ctx, true)
+	defer release()
+	if page.limit == 1 {
+		return 0, nil
+	}
+	page.commentInbox = true
+	ctx = context.WithValue(ctx, issueContentPageKey{}, page)
+	limit := min(count-start, page.limit)
+	if tx.dialect == "sqlite" {
+		limit = min(limit, 90)
+	}
+	ids, seen := make([]string, 0, limit), map[string]bool{}
+	size := 1024 + 2*(len(workspace)+len(resource))
+	for i := range limit {
+		r, id, _ := at(start + i)
+		if r != resource || !plainContentKey.MatchString(id) || seen[strings.ToLower(id)] {
+			break
+		}
+		size += 64 + 2*len(id)
+		if tx.dialect == "mysql" && (tx.readImportPacket(ctx) != nil || size > tx.importPacket) {
+			break
+		}
+		seen[strings.ToLower(id)] = true
+		ids = append(ids, id)
+	}
+	if len(ids) < 2 {
+		return 0, nil
+	}
+	where, args := bindList("id", ids)
+	length := (&ResourceRead{store: store}).byteLength("data")
+	var largest sql.NullInt64
+	query := "SELECT MAX(" + length + ") FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND " + where
+	if err := tx.QueryRowContext(ctx, query, append([]any{workspace, kind, resource}, args...)...).Scan(&largest); err != nil || largest.Valid {
+		return 0, err
+	}
+	for i, id := range ids {
+		_, _, item := at(start + i)
+		if err := tx.admitStatementWriteBytes(len(contentRecordUpsertSuffix)); err != nil {
+			return 0, err
+		}
+		write := func() error { return insertInboxRow(ctx, tx, workspace, kind, resource, id, item, store, page) }
+		if err := page.writeRow(ctx, tx, release, write); err != nil {
+			return 0, err
+		}
+	}
+	return len(ids), page.flush(ctx, tx)
 }
 
 func loadIssueInbox(ctx context.Context, tx *sqlTx, workspace, id string) (issueInbox, error) {
@@ -1052,10 +1251,10 @@ func loadIssueInbox(ctx context.Context, tx *sqlTx, workspace, id string) (issue
 // rows of the changed ones and requires that they are still what the callback
 // read: the recipient may have read, snoozed or archived one meanwhile, and
 // a delivery may have been sent.
-func (b issueInbox) lockChanged(ctx context.Context, tx *sqlTx, workspace string, notifications []domain.Notification, deliveries []domain.NotificationDelivery) ([]domain.Notification, []domain.NotificationDelivery, error) {
+func (b *issueInbox) lockChanged(ctx context.Context, tx *sqlTx, workspace string, notifications []domain.Notification, deliveries []domain.NotificationDelivery) ([]domain.Notification, []domain.NotificationDelivery, error) {
 	changedDeliveries, storedDeliveries := changedRecords(b.deliveries, deliveries, func(item domain.NotificationDelivery) string { return item.ID })
 	changed, stored := changedRecords(b.notifications, notifications, func(item domain.Notification) string { return item.ID })
-	if err := lockUnchangedContent(ctx, tx, workspace, "delivery", storedDeliveries, func(domain.NotificationDelivery) string { return "" }, nil); err != nil {
+	if err := lockUnchangedContent(ctx, tx, workspace, "delivery", storedDeliveries, func(domain.NotificationDelivery) string { return "" }, nil, b.owner, &b.channels); err != nil {
 		return nil, nil, err
 	}
 	resource := func(item domain.Notification) string { return cmp.Or(item.IssueID, item.SourceID) }
@@ -1067,7 +1266,7 @@ func (b issueInbox) lockChanged(ctx context.Context, tx *sqlTx, workspace string
 		})
 		return i >= 0 && resolveIssueRead(ctx, key, tx.inboxReads[key], raw, &changed[i])
 	}
-	err := lockUnchangedContent(ctx, tx, workspace, "notification", stored, resource, resolve)
+	err := lockUnchangedContent(ctx, tx, workspace, "notification", stored, resource, resolve, b.owner, &b.notices)
 	return changed, changedDeliveries, err
 }
 
@@ -1090,7 +1289,21 @@ func changedRecords[T any](before, after []T, id func(T) string) (changed []T, s
 	return changed, stored
 }
 
-func lockUnchangedContent[T any](ctx context.Context, tx *sqlTx, workspace, kind string, stored map[string]T, resource func(T) string, resolve func(contentRecordKey, []byte) bool) error {
+func lockUnchangedContent[T any](ctx context.Context, tx *sqlTx, workspace, kind string, stored map[string]T, resource func(T) string, resolve func(contentRecordKey, []byte) bool, owner *ResourceRead, locked *map[contentRecordKey]lockedContentRow) error {
+	// The optional allowance covers one kind's keys and retained driver
+	// copies. Keep the point reader for oversized or unadmitted bodies.
+	columns := "id,data"
+	room := 0
+	if owner != nil && owner.store.db == tx.database && len(stored) > 0 {
+		// Allow for the actor and group metadata in addition to delivery fields.
+		cost := min(issueContentPageBytes, 64<<10+(8<<10)*len(stored))
+		if _, release, err := owner.store.tryMetadataWork(ctx, cost, true); err == nil {
+			owner.release = append(owner.release, release)
+			columns += ",record_version,resource_id"
+			*locked = make(map[contentRecordKey]lockedContentRow)
+			room = cost
+		}
+	}
 	byResource := map[string][]string{}
 	for id, item := range stored {
 		byResource[resource(item)] = append(byResource[resource(item)], id)
@@ -1104,7 +1317,7 @@ func lockUnchangedContent[T any](ctx context.Context, tx *sqlTx, workspace, kind
 		slices.Sort(ids)
 		for part := range slices.Chunk(ids, recordFenceBatch) {
 			where, args := bindList("id", part)
-			rows, err := tx.QueryContext(ctx, `SELECT id,data FROM `+table+` WHERE workspace_key=? AND kind=? AND resource_id=? AND `+where+` ORDER BY `+order+fenceLock(tx, true), append([]any{workspace, kind, resource}, args...)...)
+			rows, err := tx.QueryContext(ctx, `SELECT `+columns+` FROM `+table+` WHERE workspace_key=? AND kind=? AND resource_id=? AND `+where+` ORDER BY `+order+fenceLock(tx, true), append([]any{workspace, kind, resource}, args...)...)
 			if err != nil {
 				return err
 			}
@@ -1113,7 +1326,13 @@ func lockUnchangedContent[T any](ctx context.Context, tx *sqlTx, workspace, kind
 				var id string
 				var raw []byte
 				var item T
-				if err := rows.Scan(&id, &raw); err != nil {
+				var version int
+				var physical string
+				dest := []any{&id, &raw}
+				if *locked != nil {
+					dest = append(dest, &version, &physical)
+				}
+				if err := rows.Scan(dest...); err != nil {
 					rows.Close()
 					return err
 				}
@@ -1121,8 +1340,15 @@ func lockUnchangedContent[T any](ctx context.Context, tx *sqlTx, workspace, kind
 					rows.Close()
 					return err
 				}
-				if reflect.DeepEqual(item, stored[id]) || resolve != nil && resolve(contentRecordKey{resource, id}, raw) {
+				key := contentRecordKey{resource, id}
+				if reflect.DeepEqual(item, stored[id]) || resolve != nil && resolve(key, raw) {
 					same++
+					cost := 512 + 4*(cap(raw)+len(id)+len(resource))
+					if *locked != nil && physical == resource && cost <= room && len(raw) <= metadataWorkBytes()/8 &&
+						StripNUL(id) == id && StripNUL(resource) == resource {
+						(*locked)[key] = lockedContentRow{raw: raw, version: version, exists: true}
+						room -= cost
+					}
 				}
 			}
 			if err := errors.Join(rows.Err(), rows.Close()); err != nil {

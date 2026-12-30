@@ -233,6 +233,7 @@ type sqlTx struct {
 	audit                  *auditCollector
 	journalToken           string
 	batchIssueJournal      bool
+	commentCreateJournal   bool
 	batchImportJournal     bool
 	indexRollover          func()
 	releaseRollover        func()
@@ -244,6 +245,7 @@ type sqlTx struct {
 	journalFinal           bool
 	retiredWorkspaceKey    string
 	journalCounts          map[string]bool
+	labelCatalogWorkspace  string
 	labelDeletionWorkspace string
 	labelCascadeWorkspace  string
 	journalOrder           recordJournalOrder
@@ -1269,6 +1271,23 @@ func (d *sqlDatabase) beginTxOn(ctx context.Context, options *sql.TxOptions, poo
 	return read, nil
 }
 
+func statementWriteBytes(query string, args []any) int {
+	bytes := len(query)
+	for _, arg := range args {
+		switch value := arg.(type) {
+		case string:
+			bytes += len(value)
+		case []byte:
+			bytes += len(value)
+		case json.RawMessage:
+			bytes += len(value)
+		default:
+			bytes += 16
+		}
+	}
+	return bytes
+}
+
 func (tx *sqlTx) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	tx.metadataWrites++
 	if !tx.mayDirtyDocuments && statementMayDirtyDocuments(query, args) {
@@ -1299,19 +1318,7 @@ func (tx *sqlTx) ExecContext(ctx context.Context, query string, args ...any) (sq
 			return nil, err
 		}
 	}
-	bytes := len(query)
-	for _, arg := range args {
-		switch value := arg.(type) {
-		case string:
-			bytes += len(value)
-		case []byte:
-			bytes += len(value)
-		case json.RawMessage:
-			bytes += len(value)
-		default:
-			bytes += 16
-		}
-	}
+	bytes := statementWriteBytes(query, args)
 	observeSQLWriteBytes(ctx, bytes)
 	first := tx.writtenBytes == 0
 	if stageStatement != nil {

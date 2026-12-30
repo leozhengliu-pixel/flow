@@ -203,10 +203,11 @@ func encodedContentRecordIdentity(raw []byte) (string, string, error) {
 }
 
 type lockedContentRow struct {
-	batch   *issueContentBatch
-	raw     []byte
-	version int
-	exists  bool
+	batch          *issueContentBatch
+	raw            []byte
+	version        int
+	versionUnknown bool
+	exists         bool
 }
 
 func writeContentRecord[T any](ctx context.Context, tx *sqlTx, workspace, kind, resource string, item T, locked ...lockedContentRow) error {
@@ -236,13 +237,65 @@ func writeContentRecord[T any](ctx context.Context, tx *sqlTx, workspace, kind, 
 	return writeEncodedContentRecord(ctx, tx, workspace, kind, resource, id, raw, locked...)
 }
 
+type issueActivityPageKey struct{}
+
+// Only independent new activities share a page. Use the strict key check on
+// every database because cycle references are keyed by activity ID alone.
+func writeIssueActivities(ctx context.Context, tx *sqlTx, workspace string, activities map[string][]domain.ActivityEvent, heads map[string]domain.ActivityEvent) error {
+	if store := issueRecordWriteAdmission(ctx); store != nil && len(activities) > 1 {
+		ctx = context.WithValue(ctx, legacyContentWriteBudgetKey{}, store)
+	}
+	resources := maps.Keys(activities)
+	page, release := issueContentPage(ctx, len(activities) > 1 && len(activities) <= 1000)
+	defer release()
+	if page != nil && page.limit > 1 {
+		for resource, items := range activities {
+			head, loaded := heads[resource]
+			if len(items) == 2 && loaded && reflect.DeepEqual(head, items[0]) {
+				items = items[1:]
+			}
+			if len(items) != 1 || items[0].UpdatedAt != nil || loaded && items[0].ID == head.ID {
+				page.limit = 1
+				break
+			}
+		}
+		if page.limit == 1 || !distinctImportContent("mysql", activities, nil) ||
+			tx.dialect == "mysql" && (tx.readImportPacket(ctx) != nil || tx.importPacket < 4<<20) {
+			release()
+			page = nil
+		} else {
+			resources = slices.Values(sortedKeys(activities))
+			ctx = context.WithValue(ctx, issueContentPageKey{}, page)
+			ctx = context.WithValue(ctx, issueActivityPageKey{}, page)
+		}
+	}
+	for resource := range resources {
+		for _, item := range activities[resource] {
+			if head, exists := heads[resource]; exists && item.ID == head.ID {
+				delete(heads, resource)
+				if reflect.DeepEqual(head, item) {
+					continue
+				}
+			}
+			write := func() error { return writeContentRecord(ctx, tx, workspace, "activity", resource, item) }
+			if err := page.writeRow(ctx, tx, release, write); err != nil {
+				return err
+			}
+		}
+	}
+	return page.flush(ctx, tx)
+}
+
 func writeEncodedContentRecord(ctx context.Context, tx *sqlTx, workspace, kind, resource, id string, raw []byte, locked ...lockedContentRow) error {
 	raw = StripJSONNUL(raw) // as stored (buildContentRecordRow), for the comparison below
 	var previous []byte
 	var version int
 	var err error
 	budgetStore, bounded := ctx.Value(legacyContentWriteBudgetKey{}).(*SQLiteStore)
-	if len(locked) != 0 && (!locked[0].exists || locked[0].raw != nil) {
+	// A comparison lock proves the body only. Equal bytes still need
+	// the storage version to decide whether to rewrite the row.
+	useLocked := len(locked) != 0 && (!locked[0].exists || locked[0].raw != nil)
+	if useLocked && !(locked[0].versionUnknown && bytes.Equal(locked[0].raw, raw)) {
 		before := locked[0]
 		previous, version = before.raw, before.version
 		if !before.exists {
@@ -276,15 +329,43 @@ func writeEncodedContentRecord(ctx context.Context, tx *sqlTx, workspace, kind, 
 	if err != nil {
 		return err
 	}
+	if page, _ := ctx.Value(issueActivityPageKey{}).(*issueContentBatch); page != nil && page.limit > 1 {
+		if !existed && len(row.cycleRefs) == 0 {
+			return page.add(ctx, tx, row)
+		}
+		if err := page.flush(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if len(locked) > 0 && locked[0].batch != nil {
 		if row.id != id {
 			return ErrConcurrentWrite
 		}
 		row.insertOnly = !existed
-		tx.noteNotificationRow(row, previous, existed)
+		if row.insertOnly && ctx.Value(documentCommentInboxKey{}) != nil {
+			// Scoped inserts replace individual upserts. Keep their suffix
+			// charge and let the page signal each successful insert once.
+			if err := tx.admitStatementWriteBytes(len(contentRecordUpsertSuffix)); err != nil {
+				return err
+			}
+		} else {
+			tx.noteNotificationRow(row, previous, existed)
+		}
 		return locked[0].batch.add(ctx, tx, row)
 	}
-	_, err = tx.ExecContext(ctx, contentRecordUpsertPrefix+contentRecordTuple+contentRecordUpsertSuffix, row.args()...)
+	if !existed && ctx.Value(issueInboxWriteKey{}) == true {
+		// Individual Inbox inserts keep the same byte charge and conflict checks as a page.
+		if row.id != id {
+			return ErrConcurrentWrite
+		}
+		if err := tx.admitStatementWriteBytes(len(contentRecordUpsertSuffix)); err != nil {
+			return err
+		}
+		row.insertOnly = true
+		err = writeContentRecordRows(ctx, tx, []contentRecordRow{row})
+	} else {
+		_, err = tx.ExecContext(ctx, contentRecordUpsertPrefix+contentRecordTuple+contentRecordUpsertSuffix, row.args()...)
+	}
 	if err == nil {
 		tx.noteNotificationRow(row, previous, existed)
 	}
@@ -488,6 +569,7 @@ const issueContentPageBytes = 5<<20 + 2048*contentRecordWriteBatchSize
 
 func writeContentRecordRows(ctx context.Context, tx *sqlTx, rows []contentRecordRow) error {
 	const chunk = contentRecordWriteBatchSize
+	activityPage := ctx.Value(issueActivityPageKey{}) != nil
 	type actorKey struct{ workspace, issue, user string }
 	actors := map[actorKey]string{}
 	actorOrder := []actorKey{}
@@ -528,8 +610,10 @@ func writeContentRecordRows(ctx context.Context, tx *sqlTx, rows []contentRecord
 		if err != nil {
 			return err
 		}
-		if err := syncActivityCycleRefRows(ctx, tx, unique); err != nil {
-			return err
+		if !activityPage {
+			if err := syncActivityCycleRefRows(ctx, tx, unique); err != nil {
+				return err
+			}
 		}
 		for _, row := range part {
 			if row.actorID == "" {
@@ -558,6 +642,13 @@ func writeContentRecordRows(ctx context.Context, tx *sqlTx, rows []contentRecord
 		if _, err := tx.ExecContext(ctx, issueActorUpsertPrefix+strings.Join(tuples, ",")+issueActorUpsertSuffix, args...); err != nil {
 			return err
 		}
+	}
+	// Keep the single-row order: content, actors, then cycle cleanup.
+	if activityPage {
+		if len(rows) == 1 {
+			return syncActivityCycleRefs(ctx, tx, rows[0])
+		}
+		return syncActivityCycleRefRows(ctx, tx, rows)
 	}
 	for _, row := range rows {
 		if row.kind == "comment" {
@@ -688,6 +779,7 @@ func insertPulseSummaryRows(ctx context.Context, tx *sqlTx, workspace string, no
 type issueContentBatch struct {
 	rows               []contentRecordRow
 	size, links, limit int
+	commentInbox       bool
 }
 
 func issueContentPage(ctx context.Context, enabled bool) (*issueContentBatch, func()) {
@@ -724,11 +816,25 @@ func (b *issueContentBatch) flush(ctx context.Context, tx *sqlTx) error {
 	if b == nil || len(b.rows) == 0 {
 		return nil
 	}
-	if ctx.Value(importContentKey{}) != nil || tx.rolloverActivities != nil {
+	upserts := ctx.Value(issueActivityPageKey{}) != nil
+	if b.commentInbox {
+		// Charge the same SQL text as the individual writes.
+		saved := len(contentRecordUpsertPrefix) - 1
+		if !b.rows[0].insertOnly {
+			saved += len(contentRecordUpsertSuffix)
+		}
+		extra := (len(b.rows) - 1) * saved
+		if err := tx.admitStatementWriteBytes(extra); err != nil {
+			return err
+		}
+	} else if upserts && len(b.rows) > 1 || ctx.Value(importContentKey{}) != nil || tx.rolloverActivities != nil {
 		// Each resource appears once. Charge the single-row upserts and
 		// cycle statements, less the text and bindings sent by this page.
 		n, actors := len(b.rows), 0
 		extra := (n-1)*(len(contentRecordUpsertPrefix)-1) + n*len(contentRecordUpsertSuffix)
+		if upserts {
+			extra -= len(contentRecordUpsertSuffix)
+		}
 		if b.rows[0].kind == "activity" {
 			for _, row := range b.rows {
 				if row.actorID != "" {
@@ -748,14 +854,25 @@ func (b *issueContentBatch) flush(ctx context.Context, tx *sqlTx) error {
 		}
 	}
 	err := writeContentRecordRows(ctx, tx, b.rows)
-	*b = issueContentBatch{limit: b.limit}
+	if err == nil && b.commentInbox && b.rows[0].insertOnly {
+		for _, row := range b.rows {
+			tx.noteNotificationRow(row, nil, false)
+		}
+	}
+	*b = issueContentBatch{limit: b.limit, commentInbox: b.commentInbox}
 	return err
 }
 
 func (b *issueContentBatch) add(ctx context.Context, tx *sqlTx, row contentRecordRow) error {
 	size := len(contentRecordTuple) + 1 + len(row.workspace) + len(row.kind) + len(row.resource) + len(row.id) +
 		len(row.created) + len(row.raw) + len(row.owner) + len(row.parent) + len(row.status) + len(row.nextAttempt)
-	if len(b.rows) > 0 && (b.size+size+len(contentRecordUpsertPrefix)+len(contentRecordUpsertSuffix) > 1<<20 ||
+	// Allow for escaped values, parameter framing and the rewritten suffix.
+	full := false
+	if b.commentInbox && tx.dialect == "mysql" && len(b.rows) > 0 {
+		packet := 1024 + 2*(b.size+size) + 64*(len(b.rows)+1)
+		full = tx.readImportPacket(ctx) != nil || packet > tx.importPacket
+	}
+	if len(b.rows) > 0 && (full || b.size+size+len(contentRecordUpsertPrefix)+len(contentRecordUpsertSuffix) > 1<<20 ||
 		b.links+len(row.cycleRefs) > contentRecordWriteBatchSize || b.rows[0].insertOnly != row.insertOnly) {
 		if err := b.flush(ctx, tx); err != nil {
 			return err
@@ -955,6 +1072,20 @@ func syncContentRecordsFrom[T any](ctx context.Context, tx *sqlTx, workspace, ki
 			} else if tx.importPacket < 4<<20 {
 				clear(tx.rolloverActivities)
 			}
+		}
+		if rollover && batch.limit > 1 && len(tx.rolloverActivities) > 0 {
+			// Write edits first so they cannot split a page of new activities.
+			keys := make([]string, 0, len(items))
+			for _, appendOnly := range []bool{false, true} {
+				start := len(keys)
+				for id := range items {
+					if _, ok := tx.rolloverActivities[id]; ok == appendOnly {
+						keys = append(keys, id)
+					}
+				}
+				slices.Sort(keys[start:])
+			}
+			resources = slices.Values(keys)
 		}
 		ctx = context.WithValue(ctx, issueContentPageKey{}, batch)
 	}

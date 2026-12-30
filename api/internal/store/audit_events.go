@@ -473,6 +473,15 @@ func insertAuditEntriesTx(ctx context.Context, tx *sqlTx, workspaceID string, en
 // AppendAuditEntries writes entries (oldest first) to a workspace's audit
 // log in their own transaction, completing them from ctx's AuditRequest.
 func (s *SQLiteStore) AppendAuditEntries(ctx context.Context, workspaceID string, entries ...domain.AuditLogEntry) error {
+	return s.appendAuditEntries(ctx, context.WithoutCancel(ctx), workspaceID, entries)
+}
+
+// AppendListAuditEntries keeps the list worker's deadline through pool acquisition and commit.
+func (s *SQLiteStore) AppendListAuditEntries(ctx context.Context, workspaceID string, entries ...domain.AuditLogEntry) error {
+	return s.appendAuditEntries(ctx, ctx, workspaceID, entries)
+}
+
+func (s *SQLiteStore) appendAuditEntries(ctx, txCtx context.Context, workspaceID string, entries []domain.AuditLogEntry) error {
 	if len(entries) == 0 {
 		return nil
 	}
@@ -481,7 +490,7 @@ func (s *SQLiteStore) AppendAuditEntries(ctx context.Context, workspaceID string
 	for index, entry := range entries {
 		completed[index] = completeAuditEntry(entry, request)
 	}
-	tx, err := s.db.BeginTx(WithAuxiliaryWrite(context.WithoutCancel(ctx)), nil)
+	tx, err := s.db.BeginTx(WithAuxiliaryWrite(txCtx), nil)
 	if err != nil {
 		return err
 	}

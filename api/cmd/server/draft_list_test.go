@@ -350,7 +350,8 @@ func TestListDraftsCursorPages(t *testing.T) {
 					}
 					var got []string
 					cursor := ""
-					for page, count := range []int{size.first, 1} {
+					for page := 0; len(got) < len(want); page++ {
+						count := min(100, size.first, len(want)-len(got))
 						w := get(f.admin, cursor)
 						var drafts []domain.Draft
 						if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &drafts) != nil || len(drafts) != count {
@@ -363,7 +364,7 @@ func TestListDraftsCursorPages(t *testing.T) {
 							got = append(got, draft.ID)
 						}
 						cursor = w.Header().Get("X-Next-Cursor")
-						if (cursor != "") != (page == 0) {
+						if (cursor != "") != (len(got) < len(want)) {
 							t.Fatalf("page %d continuation=%t", page, cursor != "")
 						}
 						if page == 0 && get(member, cursor).Code != http.StatusBadRequest {

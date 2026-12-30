@@ -1254,7 +1254,7 @@ jobs:
         run: go test -tags integration ./cmd/server -run '^TestStartupUpgradeWithRestrictedMySQL$' -count=1 -timeout 15m
 
       - name: Application journal capture without MySQL trigger authority
-        if: matrix.dialect == 'mysql' && matrix.package == './internal/store' && matrix.shard == 1
+        if: matrix.dialect == 'mysql' && matrix.shard == 1
         working-directory: api
         env:
           FLOW_TEST_MYSQL_ADMIN_URL: mysql://root:root@127.0.0.1:3306/flow
@@ -1263,9 +1263,9 @@ jobs:
         run: |
           docker exec -e MYSQL_PWD=root ${{ job.services.mysql.id }} mysql -uroot -e \
             "CREATE DATABASE flow_capture; GRANT ALL ON flow_capture.* TO 'flow'@'%';"
-          pattern=$(../scripts/ci/go-test-shard.sh selection mysql-capture ./internal/store)
+          pattern=$(../scripts/ci/go-test-shard.sh selection mysql-capture "$PACKAGE")
           (
-            cd ./internal/store
+            cd "$PACKAGE"
             timeout --foreground 20m "$RUNNER_TEMP/go-scale-test-bin/$BINARY_NAME" \
               -test.run "$pattern" \
               -test.count=1 \

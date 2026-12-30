@@ -37,6 +37,8 @@ func referenceIssue(i int) string { return fmt.Sprintf("reference-%05d", i) }
 
 type referenceSeedOptions struct {
 	config        *store.DatabaseConfig
+	deadline      time.Time
+	beforeServe   func(*store.SQLiteStore)
 	issueID       func(int) string
 	editIssue     func(int, *domain.Issue, []domain.User)
 	seedWorkspace func(*domain.Bootstrap, domain.User, []string)
@@ -61,6 +63,9 @@ func seedReferenceRows(t *testing.T, issues, projects, people int, opts referenc
 		opts.issueID = referenceIssue
 	}
 	repo := openScaleServerTestStore(t, cfg)
+	if opts.beforeServe != nil {
+		opts.beforeServe(repo)
+	}
 	f := resourceAccessScaleFixture(t, repo)
 	ws, team := f.data.Workspace, f.data.Teams[0]
 	client, viewer := resourceAccessScaleJoin(t, f, "Editor", idgen.New("editor-")+"@example.test", "member", team.ID)
@@ -69,6 +74,11 @@ func seedReferenceRows(t *testing.T, issues, projects, people int, opts referenc
 	db := replayLimitDB(t, &scaleDatabase{config: cfg})
 	t.Cleanup(func() { db.Close() })
 	ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), f.data.Viewer))
+	if !opts.deadline.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, opts.deadline)
+		defer cancel()
+	}
 	repo.SeedAgentBudgetMembersForTesting(t, ws.URLKey, ws.ID, people-2)
 	members, err := repo.ListMembers(ctx, ws.ID)
 	if err != nil || len(members) != people {
@@ -122,7 +132,7 @@ func seedReferenceRows(t *testing.T, issues, projects, people int, opts referenc
 		t.Fatal(err)
 	}
 	if db.driver == "postgres" {
-		if _, err := db.Exec("ANALYZE auth_users, workspace_memberships, team_memberships, workspace_metadata_records, issue_records, record_versions, record_journal_dirty, record_journal_coverage"); err != nil {
+		if _, err := db.ExecContext(ctx, "ANALYZE auth_users, workspace_memberships, team_memberships, workspace_metadata_records, issue_records, record_versions, record_journal_dirty, record_journal_coverage"); err != nil {
 			t.Fatal(err)
 		}
 	}

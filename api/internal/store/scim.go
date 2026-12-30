@@ -305,23 +305,23 @@ func (s *SQLiteStore) RevokeSCIMToken(ctx context.Context, workspaceID, tokenID 
 }
 
 // AuthenticateSCIMToken validates an opaque bearer token and returns the
-// workspace it belongs to. Revoked tokens are rejected and successful use is
+// provisioning identity. Revoked tokens are rejected and successful use is
 // recorded without exposing the hash to callers.
-func (s *SQLiteStore) AuthenticateSCIMToken(ctx context.Context, secret string) (string, error) {
+func (s *SQLiteStore) AuthenticateSCIMToken(ctx context.Context, secret string) (SCIMToken, error) {
 	secret = strings.TrimSpace(secret)
 	if secret == "" {
-		return "", ErrAuthInvalid
+		return SCIMToken{}, ErrAuthInvalid
 	}
-	var workspaceID string
-	err := s.db.QueryRowContext(ctx, `SELECT workspace_id FROM scim_tokens WHERE token_hash=? AND revoked_at IS NULL`, tokenHash(secret)).Scan(&workspaceID)
+	var token SCIMToken
+	err := s.db.QueryRowContext(ctx, `SELECT id,workspace_id,name FROM scim_tokens WHERE token_hash=? AND revoked_at IS NULL`, tokenHash(secret)).Scan(&token.ID, &token.WorkspaceID, &token.Name)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrAuthInvalid
+		return SCIMToken{}, ErrAuthInvalid
 	}
 	if err != nil {
-		return "", err
+		return SCIMToken{}, err
 	}
 	_, _ = s.db.ExecContext(ctx, `UPDATE scim_tokens SET last_used_at=? WHERE token_hash=? AND revoked_at IS NULL`, formatStoredTime(time.Now()), tokenHash(secret))
-	return workspaceID, nil
+	return token, nil
 }
 
 const scimUserColumns = `i.subject,i.username,i.claims_json,u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.created_at,u.updated_at,COALESCE(m.role,''),COALESCE(m.status,'')`

@@ -187,7 +187,7 @@ func (s *server) listMCPIssueHistory(ctx context.Context, data domain.Bootstrap,
 	if err != nil {
 		return nil, err
 	}
-	events, next, err := s.store.ResourceActivitiesPage(ctx, data.Workspace.URLKey, issue.ID, stringArg(args, "cursor"), min(max(intArg(args, "limit", 50), 1), 100))
+	events, next, err := s.store.ResourceActivitiesPage(ctx, data.Workspace.URLKey, issue.ID, stringArg(args, "cursor"), listPageSize(nil, max(intArg(args, "limit", 50), 1)))
 	if err != nil {
 		return nil, err
 	}
@@ -543,7 +543,7 @@ func (s *server) searchMCPIssues(ctx context.Context, actor mcpActor, data domai
 
 func (s *server) listMCPNotifications(ctx context.Context, actor mcpActor, data domain.Bootstrap, args map[string]any) (any, error) {
 	ctx = context.WithValue(ctx, credentialReadPrincipalKey{}, firstNonEmpty(actor.AuthorizationUserID, actor.User.ID))
-	query := store.NotificationQuery{Workspace: data.Workspace.URLKey, UserID: actor.User.ID, IncludeArchived: boolArg(args, "includeArchived"), IncludeSnoozed: boolArg(args, "includeSnoozed"), Cursor: stringArg(args, "cursor"), Limit: min(max(intArg(args, "limit", 50), 1), 100)}
+	query := store.NotificationQuery{Workspace: data.Workspace.URLKey, UserID: actor.User.ID, IncludeArchived: boolArg(args, "includeArchived"), IncludeSnoozed: boolArg(args, "includeSnoozed"), Cursor: stringArg(args, "cursor"), Limit: listPageSize(nil, max(intArg(args, "limit", 50), 1))}
 	if boolArg(args, "unreadOnly") {
 		unread := false
 		query.Read = &unread

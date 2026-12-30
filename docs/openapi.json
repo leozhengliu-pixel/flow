@@ -4,7 +4,7 @@
     "title": "Flow API",
     "version": "0.1.0",
     "summary": "REST API of the Flow issue tracker",
-    "description": "Flow's HTTP API. Typed operations (with request and response schemas reflected from the server's Go types) form the public contract; every other route is listed as an inventory entry that may change.\n\nAuthenticate with a personal API key or an OAuth access token in `Authorization: Bearer <token>`; tokens select their workspace. Browser sessions send the `X-Workspace-Key` header.\nTeam-restricted credentials intersect the owner's access with the selected teams for records, referenced IDs and counts. A selected policy with no teams grants no team content. Application scopes also narrow references; unrestricted credentials keep their owner's access.\nLists return connections (`nodes`, `pageInfo`) paged with `first`/`after` or `last`/`before`, ordered newest first by `orderBy` (createdAt or updatedAt), filtered with a `filter` object.\nRoutes marked `x-flow-internal` serve the web app and are not part of the contract. Payloads Flow sends to webhook endpoints are described in the `webhooks` section.\nREST errors use `error`, `code`, `type` and `requestId`. Check the current record after a 409 conflict. A temporary refusal can return 503 with Retry-After. A 503 with code write_unconfirmed omits Retry-After because the change may have committed. Requests are rate limited per user or application (X-RateLimit-* headers, HTTP 429 with type RATELIMITED).\nThe API is unversioned: changes are additive, deprecated operations are flagged and kept for at least six months. See docs/api.md.",
+    "description": "Flow's HTTP API. Typed operations (with request and response schemas reflected from the server's Go types) form the public contract; every other route is listed as an inventory entry that may change.\n\nAuthenticate with a personal API key or an OAuth access token in `Authorization: Bearer <token>`; tokens select their workspace. Browser sessions send the `X-Workspace-Key` header.\nTeam-restricted credentials intersect the owner's access with the selected teams for records, referenced IDs and counts. A selected policy with no teams grants no team content. Application scopes also narrow references; unrestricted credentials keep their owner's access.\nLists return connections (`nodes`, `pageInfo`) paged with `first`/`after` or `last`/`before`, ordered newest first by `orderBy` (createdAt or updatedAt), filtered with a `filter` object.\nRoutes marked `x-flow-internal` serve the web app and are not part of the contract. Payloads Flow sends to webhook endpoints are described in the `webhooks` section.\nREST errors use `error`, `code`, `type` and `requestId`. Check the current record after a 409 conflict. A temporary refusal can return 503 with Retry-After. A 503 with code write_unconfirmed omits Retry-After because the change may have committed. Requests are rate limited per user or application (X-RateLimit-* headers, HTTP 429 with type RATELIMITED).\nEncode path parameters once. Routing and authorization use the once-decoded values. Flow checks each decoded path for dot segments, backslashes, controls, quotes and semicolons. Only the first pass allows escaped slashes and the documented punctuation exceptions. No percent escape (a percent sign followed by two hex digits) may remain after five passes. Invalid paths return HTTP 400 before routing with JSON error type INVALID_INPUT and code invalid_path on every endpoint, including OAuth, SCIM and MCP. See docs/configuration.md#request-paths.\nThe API is unversioned: changes are additive, deprecated operations are flagged and kept for at least six months. See docs/api.md.",
     "license": {
       "name": "Proprietary"
     }
@@ -1576,7 +1576,7 @@
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
           "200": {
-            "description": "Without a cursor, all active chats in stored order. Cursor pages return up to 200 chats, newest first. Short chats stay complete. Large or offloaded chats omit messages and feedback and set messagesOmitted.",
+            "description": "Without a cursor, all active chats in stored order. Cursor pages return up to 100 chats, newest first. Short chats stay complete. Large or offloaded chats omit messages and feedback and set messagesOmitted.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4047,6 +4047,9 @@
         "summary": "GET /api/auth/providers",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -5001,6 +5004,9 @@
         "summary": "GET /api/coding/repositories",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -9853,7 +9859,7 @@
         ],
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Use limit (default 50) and pass nextCursor as cursor. Browser sessions receive up to 200 rows per page. Other callers receive up to 100.",
             "content": {
               "application/json": {
                 "schema": {}
@@ -10530,7 +10536,7 @@
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Up to 500 domain events per aggregate, oldest first (default 100). Pass X-Next-Cursor as cursor to continue.",
             "content": {
               "application/json": {
                 "schema": {}
@@ -11614,10 +11620,15 @@
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Import jobs.",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ImportJobStatus"
+                  }
+                }
               }
             }
           },
@@ -11649,10 +11660,12 @@
         ],
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Import job.",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/ImportJobStatus"
+                }
               }
             }
           },
@@ -11718,6 +11731,9 @@
           }
         ],
         "responses": {
+          "413": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -11813,6 +11829,9 @@
         "summary": "POST /api/imports/preview",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
+          "413": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -12646,7 +12665,7 @@
         ],
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Use limit (default 50) and pass nextCursor as cursor. Browser sessions receive up to 200 rows per page. Other callers receive up to 100.",
             "content": {
               "application/json": {
                 "schema": {}
@@ -15775,7 +15794,7 @@
     },
     "/api/issue-records": {
       "get": {
-        "description": "Without connection arguments, the response is {items, hasMore, nextCursor, total}. Page forward with `limit` (1-500, default 100) and `cursor`. Passing `first`, `last`, `after`, `before`, `orderBy` or `connection=1` returns a connection. Set the page size with `first` or `last` (1-100, default 50). Use pageInfo.endCursor with `first` and `after` to page forward, or pageInfo.startCursor with `last` and `before` to page backward. `last` alone returns the final page. Connections default to createdAt, newest first. Cursors are bound to the original filter and ordering.",
+        "description": "Without connection arguments, the response is {items, hasMore, nextCursor, total}. Page forward with `limit` and `cursor`. The default is 100. Browser sessions can receive up to 500 items per page. Other callers receive at most 100. Passing `first`, `last`, `after`, `before`, `orderBy` or `connection=1` returns a connection. Set the page size with `first` or `last` (1-100, default 50). Use pageInfo.endCursor with `first` and `after` to page forward, or pageInfo.startCursor with `last` and `before` to page backward. `last` alone returns the final page. Connections default to createdAt, newest first. Cursors are bound to the original filter and ordering.",
         "operationId": "get_issue_records",
         "parameters": [
           {
@@ -15840,7 +15859,7 @@
             "name": "filter"
           },
           {
-            "description": "Legacy page size (1-500, default 100), or an alias of first in connection form (1-100).",
+            "description": "Legacy page size (default 100, maximum 100 for credentials or 500 for browser sessions). Alias of first in connection form (1-100).",
             "in": "query",
             "name": "limit",
             "schema": {
@@ -17186,7 +17205,7 @@
         ],
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Array of visible issues from the first 500 related IDs. No continuation.",
             "content": {
               "application/json": {
                 "schema": {}
@@ -17701,6 +17720,9 @@
         "summary": "GET /api/issue-records/groups",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.\n\nFor aggregate=insightCountsV1, groupBy=none, slice and segment are required. Supply each query parameter at most once. Use archived=false (default) or archived=all. Example request\n\nGET /api/issue-records/groups?aggregate=insightCountsV1&groupBy=none&slice=status&segment=priority",
         "responses": {
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "2XX": {
             "description": "Issue groups or a complete count chart or page fallback for insightCountsV1.",
             "content": {
@@ -17882,7 +17904,7 @@
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Up to 20,000 matching IDs. The default limit is 5,000 and applies also to limits outside 1-20,000. Check truncated for more matches. There is no cursor.",
             "content": {
               "application/json": {
                 "schema": {}
@@ -21194,7 +21216,7 @@
         ],
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Array of up to 1,000 events in sequence order. Pass the last seq as after for later events. There is no continuation flag.",
             "content": {
               "application/json": {
                 "schema": {}
@@ -21684,6 +21706,9 @@
           }
         ],
         "responses": {
+          "413": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -21909,6 +21934,9 @@
         "summary": "POST /api/migrations/preview",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
+          "413": {
+            "$ref": "#/components/responses/InvalidInput"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -22048,7 +22076,7 @@
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
           "200": {
-            "description": "Notification page.",
+            "description": "Use limit (default 100) and pass nextCursor as cursor. Browser sessions receive up to 500 notifications per page. Other callers receive up to 100.",
             "content": {
               "application/json": {
                 "schema": {
@@ -22067,7 +22095,8 @@
                       }
                     },
                     "unreadCount": {
-                      "type": "integer"
+                      "type": "integer",
+                      "description": "The count covers unread notifications across Inbox pages. A nonempty cursor with `skipUnreadCount=true` omits it. Browser requests for a specific `id` or `pendingDesktop=true` skip the count calculation and return zero when the field is present."
                     },
                     "nextCursor": {
                       "type": "string"
@@ -22080,6 +22109,9 @@
               }
             }
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "503": {
             "$ref": "#/components/responses/Unavailable"
           },
@@ -22088,7 +22120,26 @@
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Pass the previous page’s nextCursor to load the next page.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "skipUnreadCount",
+            "in": "query",
+            "description": "On a cursor page, omit unreadCount when true. Defaults to false.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ]
       }
     },
     "/api/notifications/{id}": {
@@ -24226,6 +24277,9 @@
         "summary": "GET /api/oauth/installation-teams",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -25963,7 +26017,7 @@
         ],
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Use limit (default 50) and pass nextCursor as cursor. Browser sessions receive up to 200 rows per page. Other callers receive up to 100.",
             "content": {
               "application/json": {
                 "schema": {}
@@ -26422,7 +26476,7 @@
             }
           },
           {
-            "description": "Maximum samples per series. Default and maximum 256.",
+            "description": "Requested samples per series (1-256). Defaults to 100 and returns at most 100. Follow before for earlier samples.",
             "in": "query",
             "name": "limit",
             "schema": {
@@ -28180,6 +28234,9 @@
         "summary": "GET /api/release-ci/releases",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -30226,6 +30283,9 @@
         "summary": "GET /api/sync/records",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -35014,7 +35074,7 @@
     },
     "/api/workspace/audit-log": {
       "get": {
-        "description": "Admins. Filters: type (resourceType.action or action), actorId (the user, or the API key, OAuth client or SCIM token that acted), actorEmail, resourceType, resourceId, ip, since, until, or a filter object. Connection with pagination arguments; format=csv downloads the matching entries as CSV; otherwise an array of the newest 1,000 matching entries.",
+        "description": "Admins. Filters: type (resourceType.action or action), actorId (the user, or the API key, OAuth client or SCIM token that acted), actorEmail, resourceType, resourceId, ip, since, until, or a filter object. Pagination arguments select a connection of up to 100 entries. Otherwise format=csv downloads matching entries as CSV. The plain array returns up to 1,000 of the newest matching entries without a cursor.",
         "operationId": "get_workspace_audit_log",
         "parameters": [
           {
@@ -38460,6 +38520,52 @@
           }
         ],
         "responses": {
+          "429": {
+            "description": "List read limit exceeded with refusal enabled. The default is to signal only.",
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-RateLimit-List-Limit": {
+                "$ref": "#/components/headers/X-RateLimit-List-Limit"
+              },
+              "X-RateLimit-List-Remaining": {
+                "$ref": "#/components/headers/X-RateLimit-List-Remaining"
+              },
+              "X-RateLimit-List-Reset": {
+                "$ref": "#/components/headers/X-RateLimit-List-Reset"
+              }
+            },
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "schemas": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "scimType": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "schemas",
+                    "status",
+                    "detail"
+                  ]
+                }
+              }
+            }
+          },
           "503": {
             "$ref": "#/components/responses/ScimUnavailable"
           },
@@ -38750,6 +38856,52 @@
           }
         ],
         "responses": {
+          "429": {
+            "description": "List read limit exceeded with refusal enabled. The default is to signal only.",
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-RateLimit-List-Limit": {
+                "$ref": "#/components/headers/X-RateLimit-List-Limit"
+              },
+              "X-RateLimit-List-Remaining": {
+                "$ref": "#/components/headers/X-RateLimit-List-Remaining"
+              },
+              "X-RateLimit-List-Reset": {
+                "$ref": "#/components/headers/X-RateLimit-List-Reset"
+              }
+            },
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "schemas": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "scimType": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "schemas",
+                    "status",
+                    "detail"
+                  ]
+                }
+              }
+            }
+          },
           "503": {
             "$ref": "#/components/responses/ScimUnavailable"
           },
@@ -38834,6 +38986,52 @@
           }
         ],
         "responses": {
+          "429": {
+            "description": "List read limit exceeded with refusal enabled. The default is to signal only.",
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-RateLimit-List-Limit": {
+                "$ref": "#/components/headers/X-RateLimit-List-Limit"
+              },
+              "X-RateLimit-List-Remaining": {
+                "$ref": "#/components/headers/X-RateLimit-List-Remaining"
+              },
+              "X-RateLimit-List-Reset": {
+                "$ref": "#/components/headers/X-RateLimit-List-Reset"
+              }
+            },
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "schemas": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "scimType": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "schemas",
+                    "status",
+                    "detail"
+                  ]
+                }
+              }
+            }
+          },
           "503": {
             "$ref": "#/components/responses/ScimUnavailable"
           },
@@ -38956,6 +39154,52 @@
           }
         ],
         "responses": {
+          "429": {
+            "description": "List read limit exceeded with refusal enabled. The default is to signal only.",
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-RateLimit-List-Limit": {
+                "$ref": "#/components/headers/X-RateLimit-List-Limit"
+              },
+              "X-RateLimit-List-Remaining": {
+                "$ref": "#/components/headers/X-RateLimit-List-Remaining"
+              },
+              "X-RateLimit-List-Reset": {
+                "$ref": "#/components/headers/X-RateLimit-List-Reset"
+              }
+            },
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "schemas": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "scimType": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "schemas",
+                    "status",
+                    "detail"
+                  ]
+                }
+              }
+            }
+          },
           "503": {
             "$ref": "#/components/responses/ScimUnavailable"
           },
@@ -54675,6 +54919,34 @@
             }
           }
         ]
+      },
+      "ImportJobStatus": {
+        "type": "object",
+        "required": [
+          "id",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "rowsTotal": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Input row count, including skipped rows. Can be present without `rows`. Omitted when zero."
+          },
+          "suggestedRows": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Older jobs may include an unverified estimate. Do not use it to choose a file size."
+          }
+        }
       }
     },
     "parameters": {
@@ -54700,7 +54972,7 @@
       "first": {
         "name": "first",
         "in": "query",
-        "description": "Page size counting forward from `after` (1-250, default 50). Alias: limit.",
+        "description": "Requested rows after `after` (1-250, default 50). Returns at most 100. Alias: limit.",
         "schema": {
           "type": "integer",
           "minimum": 1,
@@ -54719,7 +54991,7 @@
       "last": {
         "name": "last",
         "in": "query",
-        "description": "Page size counting backward from `before` (1-250).",
+        "description": "Requested rows before `before` (1-250). Returns at most 100.",
         "schema": {
           "type": "integer",
           "minimum": 1,
@@ -54805,6 +55077,25 @@
         "description": "Seconds to wait before retrying.",
         "schema": {
           "type": "integer"
+        }
+      },
+      "X-RateLimit-List-Limit": {
+        "description": "Fixed window limit in pages plus effective requested rows per session, credential or anonymous address.",
+        "schema": {
+          "type": "integer"
+        }
+      },
+      "X-RateLimit-List-Remaining": {
+        "description": "List points remaining on refusal (zero).",
+        "schema": {
+          "type": "integer"
+        }
+      },
+      "X-RateLimit-List-Reset": {
+        "description": "End of the fixed list window in UTC epoch milliseconds.",
+        "schema": {
+          "type": "integer",
+          "format": "int64"
         }
       }
     },
@@ -54984,10 +55275,19 @@
         }
       },
       "RateLimited": {
-        "description": "RATELIMITED: a request, complexity or endpoint budget is exhausted.",
+        "description": "RATELIMITED. Hourly budgets apply independently. The list guard signals only by default. With refusal enabled, exceeding the list budget returns list headers. Retry the same cursor after at least Retry-After seconds.",
         "headers": {
           "Retry-After": {
             "$ref": "#/components/headers/Retry-After"
+          },
+          "X-RateLimit-List-Limit": {
+            "$ref": "#/components/headers/X-RateLimit-List-Limit"
+          },
+          "X-RateLimit-List-Remaining": {
+            "$ref": "#/components/headers/X-RateLimit-List-Remaining"
+          },
+          "X-RateLimit-List-Reset": {
+            "$ref": "#/components/headers/X-RateLimit-List-Reset"
           }
         },
         "content": {

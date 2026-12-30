@@ -21,6 +21,7 @@ type discussionRowsOwned struct {
 	notificationSlices [][]domain.Notification
 	deliveries         []*[]domain.NotificationDelivery
 	raw                [][]byte
+	blobLocator        bool
 }
 
 func (r *discussionRowsOwned) close() {
@@ -179,6 +180,9 @@ func (r *issueMutationRows) discussionHeaders(ctx context.Context, where string,
 		}
 		if int64(len(headers)) >= count || !id.Valid || !resource.Valid || !size.Valid || int64(len(id.String)) > idSize || int64(len(resource.String)) > resourceSize || size.Int64 < 0 {
 			rows.Close()
+			if int64(len(headers)) >= count || !id.Valid || !resource.Valid {
+				return nil, r.incomplete(false)
+			}
 			return nil, io.ErrUnexpectedEOF
 		}
 		if size.Int64 > int64(metadataWorkBytes())/16 {
@@ -192,7 +196,7 @@ func (r *issueMutationRows) discussionHeaders(ctx context.Context, where string,
 		return nil, err
 	}
 	if int64(len(headers)) != count {
-		return nil, io.ErrUnexpectedEOF
+		return nil, r.incomplete(false)
 	}
 	return headers, nil
 }
@@ -237,16 +241,17 @@ func (r *issueMutationRows) discussionPayloads(ctx context.Context, kind string,
 			rows.Close()
 			return err
 		}
-		// At read committed, a read or delivery update can resize the
-		// payload between its header and this bounded fetch.
-		if r.tx.issueInbox != nil && (kind == "notification" || kind == "delivery") &&
-			ordinal == len(bodies) && ordinal < len(headers) && size.Valid && size.Int64 != headers[ordinal].size {
+		// An intervening commit can remove a row or resize its payload.
+		if ordinal >= len(bodies) && ordinal < len(headers) && size.Valid && (ordinal != len(bodies) || size.Int64 != headers[ordinal].size) {
 			rows.Close()
-			return ErrConcurrentWrite
+			return r.incomplete(false)
 		}
 		if ordinal != len(bodies) || ordinal >= len(headers) || !size.Valid || size.Int64 != headers[ordinal].size || int64(len(body)) != headers[ordinal].size {
 			rows.Close()
 			return io.ErrUnexpectedEOF
+		}
+		if headers[ordinal].idBlob || headers[ordinal].resourceBlob {
+			r.discussion.blobLocator = true
 		}
 		r.tx.recordInboxRow(kind, headers[ordinal].resource, headers[ordinal].id, body)
 		bodies = append(bodies, body)
@@ -257,7 +262,7 @@ func (r *issueMutationRows) discussionPayloads(ctx context.Context, kind string,
 		return err
 	}
 	if len(bodies) != len(headers) {
-		return io.ErrUnexpectedEOF
+		return r.incomplete(false)
 	}
 	rawCost := uint64(len(bodies))*uint64(reflect.TypeFor[[]byte]().Size())*2 + 4096
 	for _, body := range bodies {
@@ -391,7 +396,7 @@ func (r *issueMutationRows) loadDiscussionComment(ctx context.Context, issue, co
 	root := *target
 	seen := map[string]bool{root.ID: true}
 	ancestors := []domain.Comment{}
-	for depth := 0; root.ParentID != nil && *root.ParentID != "" && depth < 16; depth++ {
+	for depth := 0; !r.targetOnly && root.ParentID != nil && *root.ParentID != "" && depth < 16; depth++ {
 		parent, err := r.discussionComment(ctx, issue, *root.ParentID)
 		if err != nil {
 			return result, err
@@ -409,7 +414,7 @@ func (r *issueMutationRows) loadDiscussionComment(ctx context.Context, issue, co
 	comments := append([]domain.Comment{root}, ancestors...)
 	frontier := []string{root.ID}
 	level, batch := len(frontier), recordFenceBatch
-	for len(frontier) > 0 && len(comments) < 1000 {
+	for !r.targetOnly && len(frontier) > 0 && len(comments) < 1000 {
 		n, size := 1, len(frontier[0])
 		for n < min(level, batch) && size+len(frontier[n]) <= issueMutationRowsBatchBytes {
 			size += len(frontier[n])

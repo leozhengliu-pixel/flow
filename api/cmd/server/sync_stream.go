@@ -127,7 +127,7 @@ func (s *server) writeSyncJournalPage(w http.ResponseWriter, r *http.Request, jo
 		if state, ok := r.Context().Value(syncV2StreamKey{}).(*syncV2Stream); ok && state.workspaceID != access.WorkspaceID {
 			return cursor, false, false
 		}
-		page, err = s.collectSyncChanges(pageRequest, access, journal, strconv.FormatInt(cursor, 10), maxChangesLimit, &encoding)
+		page, err = s.collectSyncChanges(pageRequest, access, journal, strconv.FormatInt(cursor, 10), maxReplayPageSize, &encoding)
 	}
 	if read != nil {
 		// Release the connection before any write, including a retry.

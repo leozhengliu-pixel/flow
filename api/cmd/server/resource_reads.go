@@ -197,9 +197,9 @@ func (s *server) scalePage(w http.ResponseWriter, r *http.Request, kind string) 
 			return
 		}
 	}
-	q := store.PageRequest{Kind: kind, Cursor: r.URL.Query().Get("cursor"), Filter: r.URL.Query().Get("q"), Limit: 100, MaxBytes: store.MetadataRecordPageMaxBytes}
+	q := store.PageRequest{Kind: kind, Cursor: r.URL.Query().Get("cursor"), Filter: r.URL.Query().Get("q"), Limit: maxPageSize, MaxBytes: store.MetadataRecordPageMaxBytes}
 	var err error
-	q.Limit, err = syncPageNumber(r.URL.Query().Get("limit"), 100, 1, 100)
+	q.Limit, err = syncPageNumber(r.URL.Query().Get("limit"), maxPageSize, 1, maxPageSize)
 	if err != nil || len(q.Filter) > 4096 {
 		writeSyncError(w, store.ErrMetadataRecordQuery)
 		return

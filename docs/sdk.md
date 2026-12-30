@@ -153,8 +153,9 @@ const issue = await client.issue('ENG-123') // an id or an identifier
 
 ## Pagination
 
-A connection has `nodes`, `pageInfo` (`hasNextPage`, `hasPreviousPage`,
-`startCursor`, `endCursor`) and the means to move:
+A connection returns up to 100 nodes per request. The default is 50. Issue
+connections accept sizes from 1 to 100 and other REST connections accept
+1 to 250. Check `pageInfo` even when a page is shorter than requested.
 
 ```ts
 const issues = await client.issues({ first: 50 })
@@ -167,17 +168,24 @@ for await (const issue of await client.issues({ first: 100 })) {
   console.log(issue.identifier)
 }
 
-// Page by page, or everything (with an optional cap).
-for await (const page of connection.pages()) process(page)
+// Iteration, pages() and all() move forward from the loaded nodes.
+const connection = await client.teams({ first: 100 })
+for await (const page of connection.pages()) console.log(page)
 const first500 = await connection.all({ limit: 500 })
+
+// Start at the final page. Each fetchPrevious() prepends an earlier page.
+const teams = await client.teams({ last: 250 })
+while (teams.pageInfo.hasPreviousPage) await teams.fetchPrevious()
+console.log(teams.nodes)
 ```
 
-Cursors are opaque and stay valid when new resources are created. Page
-backward with `client.teams({ last: 25 })` and `fetchPrevious()`; the delivery
-log of a webhook only pages forward. Routes that predate connections answer
-with an array or a page unless a paging argument is given; the SDK always asks
-for the connection, and `client.api.get<Name>Legacy` (for example
-`getDocumentsLegacy`) returns the original response.
+With 201 teams, the first `last: 250` response contains the final 100.
+Calling `all()` there returns those 100. The loop above reads all 201.
+Cursors are opaque. The webhook delivery log pages forward only.
+The SDK's connection helpers request a connection on routes that also
+support an array or an older page format. Use `client.api.get<Name>Legacy`
+to request the original response. For example, `getWorkspaceAuditLogLegacy()`
+returns the newest 1,000 matching entries at most, without a cursor.
 
 ## Mutations
 

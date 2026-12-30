@@ -304,7 +304,7 @@ func (s *SQLiteStore) resolveEventAccessAt(ctx context.Context, source *EventPol
 		ctx = context.WithValue(ctx, eventPolicySourceKey{}, struct{}{})
 		live = source
 	}
-	access, err := s.resolveAccess(ctx, workspace, principal, key, false, live)
+	access, err := s.resolveAccess(ctx, workspace, principal, key, false, live, nil, nil)
 	if err != nil {
 		return EventAccess{}, err
 	}

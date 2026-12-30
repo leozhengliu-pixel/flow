@@ -264,20 +264,26 @@ func cappedSearchHitIN(column, resultColumn, hitsSQL string) string {
 	return column + " IN (SELECT " + resultColumn + " FROM (" + hitsSQL + ") capped_hits)"
 }
 
+const issueTextDocuments = "SELECT s.issue_id FROM issue_search_documents s WHERE s.workspace_key=? AND "
+
+func issueTextPattern(term string) string {
+	return "%" + escapeIssueLike(strings.ToLower(term)) + "%"
+}
+
 func (s *SQLiteStore) issueTextSelection(workspace, term string) (string, []any) {
 	match := "LOWER(s.content) LIKE ? ESCAPE '!'"
-	value := "%" + escapeIssueLike(strings.ToLower(term)) + "%"
+	value := issueTextPattern(term)
 	if s.dialect == "sqlite" && utf8.RuneCountInString(term) >= 3 {
 		return sqliteIssueTextSelection(workspace, sqliteIssuePhrase(term))
 	}
 	if s.dialect == "mysql" && utf8.RuneCountInString(term) >= 2 {
-		match = "MATCH(s.content) AGAINST (? IN BOOLEAN MODE)"
+		match = mysqlMetadataTermMatch
 		value = mysqlBooleanPhrase(term)
 	}
 	if s.dialect == "postgres" {
 		match = s.postgresSearchMatch()
 	}
-	return "SELECT s.issue_id FROM issue_search_documents s WHERE s.workspace_key=? AND " + match, []any{workspace, value}
+	return issueTextDocuments + match, []any{workspace, value}
 }
 
 func sqliteIssueTextSelection(workspace, match string) (string, []any) {
@@ -397,13 +403,36 @@ func (s *SQLiteStore) SearchIssueCandidateTerms(ctx context.Context, q IssueReco
 			selections = append(selections, selection)
 			textArgs = append(textArgs, values...)
 		}
-		var ftsTerms []string
+		var ftsTerms, predicates []string
+		var patterns []any
+		var filterUnion bool
 		for _, term := range terms {
-			if s.dialect == "sqlite" && utf8.RuneCountInString(term) >= 3 {
+			size := utf8.RuneCountInString(term)
+			switch {
+			case s.dialect == "sqlite" && size >= 3:
 				ftsTerms = append(ftsTerms, term)
-			} else {
+			case s.dialect == "mysql" && size >= 2:
+				// Give each phrase its own MATCH result cache. Filter required
+				// parts and LIKE hits before they enter the union.
+				phrase := mysqlBooleanPhrase(term)
+				hit := issueTextDocuments + mysqlMetadataTermMatch
+				values := []any{q.Workspace, phrase}
+				if strings.HasPrefix(phrase, "+") {
+					addSelection(hit, values)
+				} else {
+					filterUnion = true
+					selections = append(selections, hit)
+					textArgs = append(textArgs, values...)
+				}
+			case s.dialect == "postgres" && size >= 3:
+				predicates = append(predicates, s.postgresSearchMatch())
+				patterns = append(patterns, issueTextPattern(term))
+			default:
 				addSelection(s.issueTextSelection(q.Workspace, term))
 			}
+		}
+		if len(predicates) > 0 {
+			addSelection(issueTextDocuments+"("+strings.Join(predicates, " OR ")+")", append([]any{q.Workspace}, patterns...))
 		}
 		if len(ftsTerms) > 0 {
 			// FTS can union the phrase hits before looking up documents and
@@ -413,6 +442,9 @@ func (s *SQLiteStore) SearchIssueCandidateTerms(ctx context.Context, q IssueReco
 		// Apply the issue access predicate before limiting the result rows. Raw
 		// index hits may include private teams and must not consume the page cap.
 		selection := strings.Join(selections, " UNION ")
+		if pushVisibility && filterUnion {
+			selection, textArgs = s.issueTextVisibleSelection(q, selection, textArgs)
+		}
 		textMatch = "i.id IN (" + selection + ")"
 		if s.dialect == "postgres" {
 			cte := `search_text AS MATERIALIZED (` + selection + `) `
@@ -572,6 +604,14 @@ func (s *SQLiteStore) readIssueSearchProjections(ctx context.Context, prefix, fr
 	return items, nil
 }
 
+// IssueIDSearchLimit applies the ID search default to missing or out-of-range sizes.
+func IssueIDSearchLimit(limit int) int {
+	if limit < 1 || limit > 20000 {
+		return 5000
+	}
+	return limit
+}
+
 // SearchIssueIDs returns the ids of visible issues whose identifier, title or
 // description contain text, narrowed by the query's other predicates. More than
 // limit hits report truncated.
@@ -580,9 +620,7 @@ func (s *SQLiteStore) SearchIssueIDs(ctx context.Context, q IssueRecordQuery, te
 	if text == "" {
 		return []string{}, false, nil
 	}
-	if limit < 1 || limit > 20000 {
-		limit = 5000
-	}
+	limit = IssueIDSearchLimit(limit)
 	q.Text, q.SearchText = "", ""
 	if err := s.applyIssueRecordScope(ctx, &q); err != nil {
 		return nil, false, err

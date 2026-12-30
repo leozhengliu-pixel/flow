@@ -108,7 +108,7 @@ func (s *server) listProjectRecords(w http.ResponseWriter, r *http.Request) {
 		Search:       r.URL.Query().Get("q"),
 		Archived:     r.URL.Query().Get("archived"),
 		Cursor:       r.URL.Query().Get("cursor"),
-		Limit:        limit,
+		Limit:        listPageSize(r, limit),
 		IncludeTotal: r.URL.Query().Get("includeTotal") == "true",
 		Admin:        s.authDisabled || access.Admin,
 		Filters:      filters,

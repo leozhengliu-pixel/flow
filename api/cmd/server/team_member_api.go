@@ -902,13 +902,9 @@ func teamMemberDiff(before, after []domain.TeamMember, userID, directTeamID stri
 // connection (token id and name) that made them.
 func (s *server) scimTeamMemberActor(r *http.Request, groupID, groupName string) teamMemberAuditActor {
 	actor := teamMemberAuditActor{actor: domain.User{ID: "scim", Name: "SCIM", DisplayName: "SCIM provisioning"}, source: teamMemberSourceSCIM, meta: map[string]any{}}
-	header := strings.Fields(r.Header.Get("Authorization"))
-	if len(header) == 2 && strings.EqualFold(header[0], "Bearer") {
-		if token, err := s.store.SCIMTokenIdentity(context.WithoutCancel(r.Context()), header[1]); err == nil {
-			actor.meta["scimTokenId"] = token.ID
-			actor.meta["scimTokenName"] = token.Name
-			actor.bot = &domain.ActorBot{ID: token.ID, Type: "scim", Name: token.Name}
-		}
+	if token, ok := r.Context().Value(scimIdentityKey{}).(store.SCIMToken); ok {
+		actor.meta["scimTokenId"], actor.meta["scimTokenName"] = token.ID, token.Name
+		actor.bot = &domain.ActorBot{ID: token.ID, Type: "scim", Name: token.Name}
 	}
 	if groupID != "" {
 		actor.meta["scimGroupId"] = groupID

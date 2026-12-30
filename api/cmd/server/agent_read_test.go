@@ -182,13 +182,13 @@ func TestAgentHistoryPages(t *testing.T) {
 		NextCursor string
 	}
 	cursor := ""
-	for i := 0; i < 2; i++ {
+	for i := 0; i < 4; i++ {
 		got := requestJSON[page](t, handler, http.MethodGet, path+"?cursor="+cursor, nil, 200)
-		if len(got.Items) != 200 || got.NextCursor == "" {
+		if len(got.Items) != 100 || got.NextCursor == "" {
 			t.Fatal("incomplete page", i)
 		}
 		for j, s := range got.Items {
-			index := n - 200*i - j
+			index := n - 100*i - j
 			if s.ID != id(index) || s.MessagesOmitted != (index == n) || len(s.Feedback) != 0 {
 				t.Fatalf("page %d item %d: %s omitted=%t", i, j, s.ID, s.MessagesOmitted)
 			}
@@ -213,15 +213,15 @@ func TestAgentHistoryPages(t *testing.T) {
 	if len(last.Items) != 2 || last.Items[1].ID != id(1) || last.NextCursor != "" {
 		t.Fatal("last page")
 	}
-	exact := requestJSON[page](t, handler, http.MethodGet, path+"?cursor="+(pageKey{At: at.Add(2 * time.Nanosecond), ID: id(201)}).cursor("updatedAt"), nil, 200)
-	if len(exact.Items) != 200 || exact.NextCursor != "" {
+	exact := requestJSON[page](t, handler, http.MethodGet, path+"?cursor="+(pageKey{At: at.Add(time.Nanosecond), ID: id(101)}).cursor("updatedAt"), nil, 200)
+	if len(exact.Items) != 100 || exact.NextCursor != "" {
 		t.Fatal("full final page should end history")
 	}
-	const budget = 5 << 20
+	const budget = 3 << 20
 	defer repo.SetMetadataWorkLimitForTesting(budget)()
 	repo.MetadataWorkPeakForTesting()
 	first := requestJSON[page](t, handler, http.MethodGet, path+"?cursor=", nil, 200)
-	if len(first.Items) == 0 || len(first.Items) >= 200 || first.NextCursor == "" {
+	if len(first.Items) == 0 || len(first.Items) >= 100 || first.NextCursor == "" {
 		t.Fatal("expected an early page boundary", len(first.Items))
 	}
 	raw, err := json.Marshal(first)

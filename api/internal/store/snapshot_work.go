@@ -11,6 +11,24 @@ import (
 // waiting while a caller owns a SQL snapshot. The parent's allowance is neither
 // reused nor enlarged; both remain charged until their separate releases.
 func (s *SQLiteStore) tryAdmitAdditionalMetadataWork(ctx context.Context, bytes int) (context.Context, func(), error) {
+	switch family := ctx.Value(issueFamilyWorkKey{}).(type) {
+	case func():
+		if next, release, err := s.tryMetadataWork(ctx, bytes, true); err != ErrMetadataWorkBudget {
+			return next, release, err
+		}
+		family() // Drop optional rows and retry just this admission.
+	case *resourceReadAllowance:
+		if release := family.reserve(uint64(bytes)); release != nil {
+			return ctx, release, nil
+		}
+	}
+	if b, _ := ctx.Value(inboxGroupLockKey{}).(*issueInbox); b != nil && (b.notices != nil || b.channels != nil) {
+		if next, release, err := s.tryMetadataWork(ctx, bytes, true); err != ErrMetadataWorkBudget {
+			return next, release, err
+		}
+		b.notices, b.channels = nil, nil
+		b.owner.Close()
+	}
 	return s.tryMetadataWork(ctx, bytes, false)
 }
 

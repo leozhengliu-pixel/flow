@@ -697,6 +697,8 @@ function IssueDialogForViewer({ suspended, data, draftId, initialContext, initia
 
   const returnControl = useRef<string | null>(null)
   const opener = useRef<HTMLElement | null>(null)
+  // The portal's close handler outlives its render when another surface covers this draft.
+  const suspendedRef = useLatestRef(suspended)
   const focusTitleOnOpen = (event: Event) => {
     const dialog = event.currentTarget
     if (!(dialog instanceof HTMLElement)) return
@@ -726,7 +728,7 @@ function IssueDialogForViewer({ suspended, data, draftId, initialContext, initia
           if (event.currentTarget.contains(event.target)) returnControl.current = event.target.getAttribute('aria-label')
         }} onOpenAutoFocus={focusTitleOnOpen} onCloseAutoFocus={event => {
           event.preventDefault()
-          if (document.activeElement !== document.body || !opener.current?.isConnected) return
+          if (suspendedRef.current || document.activeElement !== document.body || !opener.current?.isConnected) return
           const buttons = opener.current.matches('[data-header-new-issue]') ? opener.current.closest('header')?.querySelectorAll<HTMLElement>('[data-header-new-issue]') : null
           ;(Array.from(buttons ?? []).find(button => getComputedStyle(button).display !== 'none') ?? opener.current).focus({ preventScroll: true })
         }} onPointerDownOutside={event => event.preventDefault()} onInteractOutside={event => event.preventDefault()} onEscapeKeyDown={event => { if (saving) event.preventDefault() }}>

@@ -3,6 +3,7 @@ import { RealtimeEventQueue } from '@/lib/realtime-event-queue'
 import { ApiError } from '@/lib/api-client'
 import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { Profiler } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, makeIssue } from '@/test/fixtures'
@@ -62,9 +63,10 @@ function summaryWithEstimates(epoch = '1', role: BootstrapData['viewerRole'] = '
   </IssueRowActionContext.Provider></I18nProvider>
 }
 
-const announceSummary = (detail: object) => fireEvent(window, new CustomEvent(ISSUE_QUERY_INVALIDATED, {
+const summaryEvent = (detail: object) => new CustomEvent(ISSUE_QUERY_INVALIDATED, {
   detail: { workspaceKey: data.workspace.urlKey, ...detail },
-}))
+})
+const announceSummary = (detail: object) => fireEvent(window, summaryEvent(detail))
 const advanceSummary = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 
 it.each([false, true])('shares saved breakdown reads for 600 paired revisions (batch %s)', async batch => {
@@ -169,6 +171,30 @@ it.each(['access', 'removal', 'tab'])('retires the running estimate and queued e
     await advanceSummary(12_000)
     expect(read).toHaveBeenCalledTimes(4)
     expect(screen.queryByText('35')).toBeNull()
+  } finally { vi.useRealTimers() }
+})
+
+it('reloads when a removal arrives between showing counts and starting estimates', async () => {
+  vi.useFakeTimers()
+  try {
+    const read = vi.mocked(listIssueRecordGroups).mockReset()
+      .mockResolvedValueOnce({ groups: [{ value: '', count: 7 }] })
+      .mockResolvedValueOnce({ groups: [{ value: '', count: 6 }] })
+      .mockResolvedValueOnce({ groups: [{ value: '5', count: 6 }] })
+    // The commit callback sees the new button before the estimate effect runs.
+    render(<Profiler id="summary" onRender={() => {
+      const item = screen.queryByRole('button', { name: 'No assignee 7' })
+      if (!item) return
+      item.focus()
+      window.dispatchEvent(summaryEvent({ removedIssueIds: ['other'] }))
+    }}>{summaryWithEstimates()}</Profiler>)
+    await advanceSummary()
+    expect(screen.getByRole('tab', { selected: true })).toHaveFocus()
+    await advanceSummary(299)
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('aria-busy', 'true')
+    await advanceSummary(1)
+    expect(read.mock.calls.map(([query]) => query.groupBy)).toEqual(['assignee', 'assignee', 'estimate'])
+    expect(screen.getByRole('button', { name: 'No assignee 6' }).querySelector('b')).toHaveTextContent('30')
   } finally { vi.useRealTimers() }
 })
 

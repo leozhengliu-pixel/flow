@@ -283,7 +283,9 @@ func TestAcceptanceSeed(t *testing.T) {
 			issue.State = states[(withinTeam+i%len(teamIDs))%len(states)]
 			if refresh && i%len(teamIDs) == 0 && withinTeam >= 10 && withinTeam < 90 {
 				releaseIssues = append(releaseIssues, issue.ID)
-				issue.Title = fmt.Sprintf("Inspect harbor signal relay %02d", withinTeam)
+				// Four inspections share one searchable relay code. The single-letter
+				// suffix distinguishes the rows without adding a ranking term.
+				issue.Title = fmt.Sprintf("Inspect harbor signal relay R%02d-%c", withinTeam/4, 'A'+withinTeam%4)
 				issue.Description = "Verify the harbor signal relay before departure."
 				issue.Assignee = &admin
 				for _, state := range states {

@@ -194,7 +194,7 @@ describe('filling the filtered Inbox', () => {
     expect(await screen.findByText('2 unread notifications')).toBeInTheDocument()
     expect(titles()).toEqual(['Alpha', 'Charlie'])
     expect(vi.mocked(fetchInboxNotifications).mock.calls.map(([query]) => query))
-      .toEqual(['?limit=50', '?limit=50&cursor=first', '?limit=50&cursor=second'])
+      .toEqual(['?limit=50', '?limit=50&cursor=first&skipUnreadCount=true', '?limit=50&cursor=second&skipUnreadCount=true'])
     row('Alpha').focus()
     fireEvent.keyDown(row('Alpha'), { key: 'ArrowDown' })
     await waitFor(() => expect(screen.getByTestId('issue-detail')).toHaveTextContent('Charlie'))
@@ -565,7 +565,7 @@ it('keeps interrupted automatic paging paused during a hidden reconnect', async 
     visibility.mockReturnValue('visible')
     fireEvent(document, new Event('visibilitychange'))
     await screen.findByText('Alpha')
-    expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=50&cursor=fresh')
+    expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=50&cursor=fresh&skipUnreadCount=true')
   } finally { visibility.mockRestore() }
 })
 
@@ -609,7 +609,7 @@ describe('Inbox paging recovery', () => {
     more()
     fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
     await act(async () => {})
-    expect(vi.mocked(fetchInboxNotifications).mock.calls.slice(5, 7).map(([query]) => query)).toEqual(['?limit=50&cursor=5', '?limit=50&cursor=5'])
+    expect(vi.mocked(fetchInboxNotifications).mock.calls.slice(5, 7).map(([query]) => query)).toEqual(['?limit=50&cursor=5&skipUnreadCount=true', '?limit=50&cursor=5&skipUnreadCount=true'])
     expect(calls).toBe(11)
     more()
     expect(await screen.findByText('No unreads')).toBeVisible()
@@ -649,7 +649,7 @@ describe('Inbox paging recovery', () => {
     if (failedPage === 1) fireEvent(window, new Event('online'))
     else fireEvent.click(retry)
     expect(await screen.findByText('Bravo')).toBeVisible()
-    expect(fetchInboxNotifications).toHaveBeenLastCalledWith(failedPage === 6 ? '?limit=50&cursor=5' : '?limit=50')
+    expect(fetchInboxNotifications).toHaveBeenLastCalledWith(failedPage === 6 ? '?limit=50&cursor=5&skipUnreadCount=true' : '?limit=50')
   })
 
   it('cancels the hidden empty-page wait when the workspace changes', async () => {
@@ -681,7 +681,7 @@ describe('Inbox paging recovery', () => {
     fireEvent(document, new Event('visibilitychange'))
     fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
     await screen.findByText('Bravo')
-    expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=50&cursor=two')
+    expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=50&cursor=two&skipUnreadCount=true')
   })
 
   it('resumes one pending scroll with the refreshed cursor after a hidden reconnect', async () => {
@@ -702,7 +702,7 @@ describe('Inbox paging recovery', () => {
     await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
     fireEvent(document, new Event('visibilitychange'))
     expect(fetchInboxNotifications).toHaveBeenCalledTimes(4)
-    expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=50&cursor=fresh')
+    expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=50&cursor=fresh&skipUnreadCount=true')
     expect(titles()).toEqual(['Alpha', 'Bravo'])
   })
 })

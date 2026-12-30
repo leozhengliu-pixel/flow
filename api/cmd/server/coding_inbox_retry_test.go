@@ -142,6 +142,26 @@ func TestCodingInboxRetry(t *testing.T) {
 		}
 		return r, coding.NewService(coding.Options{Store: r, Workspaces: codingWorkspaces{f.service}}), id, seq
 	}
+	t.Run("signalPages", func(t *testing.T) {
+		r, svc, id, after := setup(t, domain.CodingPhaseIdle)
+		for range 101 {
+			if _, err := r.EnqueueCodingInbox(ctx, ws, id, coding.InboxItem{Kind: coding.InboxSignal, Signal: "continue"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, want := range []int{100, 1, 0} {
+			reply, err := svc.Inbox(ctx, coding.SandboxTokenPrefix+id, after, 0)
+			if err != nil || len(reply.Items) != want {
+				t.Fatalf("after %d got %d signals, want %d: %v", after, len(reply.Items), want, err)
+			}
+			for _, item := range reply.Items {
+				if item.Seq <= after || item.Kind != coding.InboxSignal {
+					t.Fatalf("unexpected signal at %d after %d", item.Seq, after)
+				}
+				after = item.Seq
+			}
+		}
+	})
 	for _, action := range []string{"restart", "startOver", "rollback"} {
 		t.Run("atomic/"+action, func(t *testing.T) {
 			r, svc, id, seq := setup(t, domain.CodingPhaseDone)

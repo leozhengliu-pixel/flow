@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"flow/api/internal/coding"
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 // A coding session that reuses a delegation task its agent already ended:
@@ -226,4 +228,52 @@ func TestCodingCleanupReadRetry(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestCodingDecisionFindsKeyAcrossActivityPages(t *testing.T) {
+	config := selectedFixtureConfig(t)
+	writer := openScaleServerTestStore(t, config)
+	peer := openScaleServerTestStore(t, config)
+	ctx := t.Context()
+	for _, size := range []int{0, 101} {
+		task, err := writer.CreateAgentInitiatedTask(ctx, domain.AgentTask{
+			ID: fmt.Sprintf("decision-%d", size), WorkspaceKey: "test-workspace", IssueID: "issue", AppUserID: "agent", CreatorID: "viewer",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range size {
+			task, err = writer.AppendAgentActivity(ctx, task.WorkspaceKey, task.ID, task.Version, domain.AgentActivity{Type: "thought", ActorID: task.AppUserID, Body: "Working"})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		session := domain.CodingSession{ID: "session-" + task.ID, WorkspaceKey: task.WorkspaceKey, AgentSessionID: task.ID}
+		for i, repo := range []*store.SQLiteStore{writer, peer} {
+			statements, pages := 0, 0
+			read := store.WithSQLStatementObserver(ctx, func(q string) {
+				statements++
+				if strings.Contains(q, "FROM application_agent_activities") {
+					pages++
+				}
+			})
+			notifier := codingTriggerNotifier{s: &server{store: repo}}
+			if err := notifier.ApprovalResolved(read, session, coding.ApprovalApproved, ""); err != nil {
+				t.Fatal(err)
+			}
+			// Both attempts read the task twice and one page. Only the first
+			// also reads the stored task, updates it and inserts the activity.
+			if size == 0 && (pages != 1 || statements != [2]int{6, 3}[i]) {
+				t.Fatalf("short thread attempt %d: statements=%d pages=%d", i+1, statements, pages)
+			}
+			got, err := peer.AgentTask(ctx, task.WorkspaceKey, task.ID)
+			if err != nil || got.Version != task.Version+1 {
+				t.Fatalf("after %d activities and %d decisions: version=%d want=%d err=%v", size, i+1, got.Version, task.Version+1, err)
+			}
+		}
+		tail, err := peer.AgentActivities(ctx, task.WorkspaceKey, task.ID, fmt.Sprintf("%020d", task.Version))
+		if err != nil || len(tail) != 1 || tail[0].Metadata["codingKey"] != "approval:approved" {
+			t.Fatalf("after %d activities: decisions=%d err=%v", size, len(tail), err)
+		}
+	}
 }

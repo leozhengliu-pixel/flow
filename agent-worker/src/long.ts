@@ -45,7 +45,7 @@ const kids = ((await mcp.call('list_issues', { parentId: parent.id, limit: 100 }
 const recalled = kids.filter((title: string) => recall.body.includes(title.replace(`${tag} `, '')))
 
 // Large tool result.
-const big = await session.send('List every issue in the DEV team with identifier, title, status, assignee, priority, labels and the full description. Use one list_issues call with limit 250 and all fields, then tell me how many there are and the three oldest.')
+const big = await session.send('List every issue in the DEV team with identifier, title, status, assignee, priority, labels and the full description. Use list_issues with limit 100 and all fields, following nextCursor until the end, then tell me how many there are and the three oldest.')
 const bigResult = big.toolCalls.length
 // The turn after a large result: old results are elided from the model input (history.ts), the store keeps them.
 const after = await session.send('Which of those issues has the highest priority? One line.')

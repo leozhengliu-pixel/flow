@@ -1086,7 +1086,7 @@ func (s *SQLiteStore) AgentRunChanges(ctx context.Context, runID string, seqs ..
 			return nil, err
 		}
 		if err := json.Unmarshal(raw, &item.Change); err != nil {
-			return nil, err
+			return nil, errors.Join(ErrStoredValueInvalid, err)
 		}
 		item.Arguments = json.RawMessage(arguments)
 		if !json.Valid(item.Arguments) {

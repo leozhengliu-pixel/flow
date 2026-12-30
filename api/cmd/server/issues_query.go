@@ -60,9 +60,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 {
 		limit = 50
 	}
-	if limit > 100 {
-		limit = 100
-	}
+	limit = listPageSize(r, limit)
 	if root.empty() && query.Get("q") == "" {
 		scope.Limit = limit
 		scope.IncludeTotal = true

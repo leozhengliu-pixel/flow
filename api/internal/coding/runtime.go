@@ -324,6 +324,10 @@ func (s *Service) inboxItems(ctx context.Context, session domain.CodingSession, 
 	}
 	items := []InboxItem{}
 	for _, item := range all {
+		// Leave the next turn pending until its page is requested.
+		if len(items) == domain.MaxListPageSize {
+			break
+		}
 		if item.Kind != InboxTurn {
 			// A stop addressed to an earlier sandbox of the session is not for this runner.
 			if target, _ := item.Data["sandboxId"].(string); item.Kind == InboxStop && target != "" && target != session.SandboxID {

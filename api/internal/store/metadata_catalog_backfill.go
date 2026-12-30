@@ -203,7 +203,7 @@ func (s *SQLiteStore) backfillMetadataCatalogOnce(ctx context.Context, workspace
 				return progress, err
 			}
 			row.order = target.order
-			cost := metadataCatalogWriteBytes(workspace, row)
+			cost, _ := metadataCatalogWriteBytes(workspace, row)
 			if len(prepared) > 0 && (preparedBytes+len(row.summary) > metadataCatalogBatchBytes || writeBytes+cost > 4<<20) {
 				break
 			}
@@ -365,6 +365,9 @@ func seedCatalogRecordVersions(ctx context.Context, tx *sqlTx, workspace, kind s
 	return err
 }
 
+const metadataCatalogRelationDelete = `DELETE FROM metadata_catalog_relations WHERE workspace_key=? AND field=? AND `
+const catalogRelationBatch = 128
+
 // The caller owns the collection checkpoint and bounds the total batch bytes.
 // Group statements, including the relations of a single record.
 func writeMetadataCatalogBatch(ctx context.Context, tx *sqlTx, workspace, kind string, rows []metadataCatalogRow) error {
@@ -383,10 +386,9 @@ func writeMetadataCatalogBatch(ctx context.Context, tx *sqlTx, workspace, kind s
 	if _, err := tx.ExecContext(ctx, metadataCatalogInsert+tuples+metadataCatalogUpsert, values...); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM metadata_catalog_relations WHERE workspace_key=? AND field=? AND `+clause, args...); err != nil {
+	if _, err := tx.ExecContext(ctx, metadataCatalogRelationDelete+clause, args...); err != nil {
 		return err
 	}
-	const relationBatch = 128
 	var relations []any
 	flush := func() error {
 		if len(relations) == 0 {
@@ -406,7 +408,7 @@ func writeMetadataCatalogBatch(ctx context.Context, tx *sqlTx, workspace, kind s
 				}
 				seen[value] = true
 				relations = append(relations, workspace, kind, row.key.ID, relation, metadataFingerprint([]byte(value)), value)
-				if len(relations) == relationBatch*6 {
+				if len(relations) == catalogRelationBatch*6 {
 					if err := flush(); err != nil {
 						return err
 					}
@@ -424,18 +426,19 @@ func writeMetadataCatalogRow(ctx context.Context, tx *sqlTx, workspace string, r
 	return writeMetadataCatalogBatch(ctx, tx, workspace, row.key.Kind, []metadataCatalogRow{row})
 }
 
-func metadataCatalogWriteBytes(workspace string, row metadataCatalogRow) int {
-	cost := len(row.summary) + 1024
+func metadataCatalogWriteBytes(workspace string, row metadataCatalogRow) (cost, relations int) {
+	cost = len(row.summary) + 1024
 	for relation, values := range metadataCatalogRelations(row.summary) {
 		seen := map[string]bool{}
 		for _, value := range values {
 			if !seen[value] {
+				relations++
 				cost += 512 + len(workspace) + len(row.key.Kind) + len(row.key.ID) + len(relation) + len(value)
 				seen[value] = true
 			}
 		}
 	}
-	return cost
+	return cost, relations
 }
 
 func (s *SQLiteStore) ResetMetadataCatalogBackfill(ctx context.Context, workspace, kind string) error {

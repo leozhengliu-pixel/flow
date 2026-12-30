@@ -2,6 +2,7 @@ package coordination
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -50,6 +51,7 @@ type EventEnvelope struct {
 type Redis struct {
 	client      redis.UniversalClient
 	cacheClient redis.UniversalClient
+	listClient  redis.UniversalClient
 	mode        string
 	prefix      string
 	instanceID  string
@@ -97,7 +99,7 @@ func Open(ctx context.Context, config Config) (*Redis, error) {
 	if mode == "" || mode == "disabled" {
 		return nil, nil
 	}
-	client, err := newClient(config)
+	client, err := newRedisClient(config, 0, false)
 	if err != nil {
 		return nil, err
 	}
@@ -114,12 +116,16 @@ func Open(ctx context.Context, config Config) (*Redis, error) {
 	if coordinator.lockWait <= 0 {
 		coordinator.lockWait = 5 * time.Second
 	}
+	coordinator.listClient, err = newRedisClient(config, 100*time.Millisecond, true)
+	if err == nil && !config.Cache.Disabled {
+		timeout := cmp.Or(max(0, config.Cache.OpTimeout), 25*time.Millisecond)
+		coordinator.cacheClient, err = newRedisClient(config, timeout, false)
+	}
+	if err != nil {
+		_ = coordinator.Close()
+		return nil, err
+	}
 	if !config.Cache.Disabled {
-		coordinator.cacheClient, err = newRedisClient(config, true)
-		if err != nil {
-			_ = client.Close()
-			return nil, err
-		}
 		coordinator.shared = NewSharedCache(coordinator, config.Cache)
 	}
 	timeout := config.ConnectTimeout
@@ -144,20 +150,9 @@ func Open(ctx context.Context, config Config) (*Redis, error) {
 	return coordinator, nil
 }
 
-func newClient(config Config) (redis.UniversalClient, error) {
-	return newRedisClient(config, false)
-}
-
-func newRedisClient(config Config, cache bool) (redis.UniversalClient, error) {
+func newRedisClient(config Config, timeout time.Duration, list bool) (redis.UniversalClient, error) {
 	mode := strings.ToLower(strings.TrimSpace(config.Mode))
-	timeout := config.Cache.OpTimeout
-	if timeout <= 0 {
-		timeout = 25 * time.Millisecond
-	}
-	poolSize := config.PoolSize
-	if poolSize <= 0 {
-		poolSize = 40
-	}
+	poolSize := cmp.Or(max(0, config.PoolSize), 40)
 	commonTLS := (*tls.Config)(nil)
 	if config.TLS {
 		commonTLS = &tls.Config{MinVersion: tls.VersionTLS12}
@@ -173,8 +168,11 @@ func newRedisClient(config Config, cache bool) (redis.UniversalClient, error) {
 		} else {
 			options = &redis.Options{Addr: firstAddress(config.Addrs), Username: config.Username, Password: config.Password, DB: config.DB, TLSConfig: commonTLS}
 		}
-		applyOptions(options, config, poolSize)
-		if cache {
+		options.PoolSize, options.MinIdleConns = poolSize, max(0, config.MinIdleConns)
+		options.DialTimeout = cmp.Or(max(0, config.DialTimeout), options.DialTimeout)
+		options.ReadTimeout = cmp.Or(max(0, config.ReadTimeout), options.ReadTimeout)
+		options.WriteTimeout = cmp.Or(max(0, config.WriteTimeout), options.WriteTimeout)
+		if timeout > 0 {
 			options.DialTimeout, options.ReadTimeout, options.WriteTimeout, options.PoolTimeout = timeout, timeout, timeout, timeout
 			options.ContextTimeoutEnabled = true
 			options.MaxRetries, options.DialerRetries, options.MinIdleConns = -1, 1, 0
@@ -196,29 +194,16 @@ func newRedisClient(config Config, cache bool) (redis.UniversalClient, error) {
 	}
 	options.PoolSize = poolSize
 	options.MinIdleConns = max(0, config.MinIdleConns)
-	options.DialTimeout = config.DialTimeout
-	options.ReadTimeout = config.ReadTimeout
-	options.WriteTimeout = config.WriteTimeout
-	if cache {
+	options.DialTimeout, options.ReadTimeout, options.WriteTimeout = config.DialTimeout, config.ReadTimeout, config.WriteTimeout
+	if timeout > 0 {
 		options.DialTimeout, options.ReadTimeout, options.WriteTimeout, options.PoolTimeout = timeout, timeout, timeout, timeout
 		options.ContextTimeoutEnabled = true
 		options.MaxRetries, options.DialerRetries, options.MinIdleConns = -1, 1, 0
 	}
+	if list {
+		options.MaxRedirects = -1
+	}
 	return redis.NewClusterClient(options), nil
-}
-
-func applyOptions(options *redis.Options, config Config, poolSize int) {
-	options.PoolSize = poolSize
-	options.MinIdleConns = max(0, config.MinIdleConns)
-	if config.DialTimeout > 0 {
-		options.DialTimeout = config.DialTimeout
-	}
-	if config.ReadTimeout > 0 {
-		options.ReadTimeout = config.ReadTimeout
-	}
-	if config.WriteTimeout > 0 {
-		options.WriteTimeout = config.WriteTimeout
-	}
 }
 
 func firstAddress(values []string) string {
@@ -230,8 +215,10 @@ func firstAddress(values []string) string {
 
 func (r *Redis) Close() error {
 	err := r.client.Close()
-	if r.cacheClient != nil {
-		err = errors.Join(err, r.cacheClient.Close())
+	for _, client := range []redis.UniversalClient{r.listClient, r.cacheClient} {
+		if client != nil {
+			err = errors.Join(err, client.Close())
+		}
 	}
 	return err
 }

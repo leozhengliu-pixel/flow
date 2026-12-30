@@ -20,9 +20,8 @@ import (
 // one message of it is not the session: archiving hides the whole session.
 
 const (
-	mcpAgentSessionBodyLimit     = 8000
-	mcpAgentSessionMessagesLimit = 250
-	mcpAgentSessionPages         = 50
+	mcpAgentSessionBodyLimit = 8000
+	mcpAgentSessionPages     = 50
 )
 
 // The tools are offered to MCP clients only (agentMCPOnlyTools): the
@@ -130,7 +129,7 @@ func (s *server) getMCPAgentSession(ctx context.Context, actor mcpActor, data do
 	if err != nil {
 		return nil, err
 	}
-	for page := 1; len(activities) > 0 && len(activities)%100 == 0 && page < mcpAgentSessionPages; page++ {
+	for page := 1; len(activities) > 0 && len(activities)%maxPageSize == 0 && page < mcpAgentSessionPages; page++ {
 		_, next, err := s.mcpAgentSession(ctx, actor, id, activities[len(activities)-1].ID)
 		if err != nil {
 			return nil, err
@@ -148,7 +147,7 @@ func (s *server) getMCPAgentSession(ctx context.Context, actor mcpActor, data do
 	}
 	steps := boolArg(args, "includeSteps")
 	cursor := stringArg(args, "cursor")
-	limit := min(max(intArg(args, "limit", 100), 1), mcpAgentSessionMessagesLimit)
+	limit := listPageSize(nil, max(intArg(args, "limit", maxPageSize), 1))
 	messages := []map[string]any{}
 	nextCursor := ""
 	for _, activity := range activities {

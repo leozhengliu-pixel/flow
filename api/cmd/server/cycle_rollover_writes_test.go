@@ -733,3 +733,35 @@ func rolloverFlushRetry(t *testing.T) {
 		t.Fatal("retried keys", got)
 	}
 }
+
+func TestCycleRolloverMixedPages(t *testing.T) {
+	f := automationCycleScheduleSetup(t)
+	now := time.Now().UTC()
+	tc := automationCycleScheduleCase{minimal: true, stableHistory: true, bulk: 97}
+	automationCycleScheduleSeed(t, f, tc, now, false)
+	before := readRolloverState(t, f)
+	var first []string
+	var sizes []int
+	ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(sql string, args []any) {
+		if rolloverShape(sql, args) == "activity" {
+			sizes = append(sizes, len(args)/10)
+			first = append(first, args[2].(string))
+		}
+	})
+	s := &server{store: f.repository}
+	if err := s.maintainCycleSchedule(ctx, f.data.Workspace.URLKey, now); err != nil {
+		t.Fatal(err)
+	}
+	after := before.checkCommit(t, f)
+	page, tail := 100, "recent"
+	if f.reader.config.Driver == "sqlite" {
+		page, tail = 90, "bulk-0090"
+	}
+	if !slices.Equal(first, []string{f.prefix + "merge", f.prefix + "bulk-0000", f.prefix + tail}) || !slices.Equal(sizes, []int{1, page, 101 - page}) {
+		t.Fatal(sizes, first)
+	}
+	automationCycleScheduleHistory(t, f, automationCycleScheduleRun{After: discussionWriteSql(t, f.notificationsFixture)}, tc)
+	if err := s.maintainCycleSchedule(ctx, f.data.Workspace.URLKey, now); err != nil || len(sizes) != 3 || !reflect.DeepEqual(after, readRolloverState(t, f)) {
+		t.Fatal("repeat", sizes, err)
+	}
+}

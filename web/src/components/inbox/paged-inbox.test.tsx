@@ -203,6 +203,23 @@ describe('paged inbox', () => {
     expect(inboxUnread.state).toEqual({ count: 2, workspaceKey: 'workspace' })
   })
 
+  it('keeps the badge while loading more with either server response', async () => {
+    const older = notification({ id: 'older' })
+    vi.mocked(fetchInboxNotifications)
+      .mockResolvedValueOnce(list([dailyPulse], { nextCursor: 'a', unreadCount: 7 }))
+      .mockResolvedValueOnce({ notifications: [assignment], nextCursor: 'b' })
+      .mockResolvedValueOnce(list([older], { unreadCount: 0 }))
+    const { result } = renderHook(() => usePagedInbox({ enabled: true, workspaceKey: 'workspace', live: [], loadedIssues: [pagedIssue] }))
+    await waitFor(() => expect(result.current.settled).toBe(true))
+    expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=50')
+    for (const cursor of ['a', 'b']) {
+      await act(async () => { await result.current.loadMore() })
+      expect(fetchInboxNotifications).toHaveBeenLastCalledWith(`?limit=50&cursor=${cursor}&skipUnreadCount=true`)
+      expect(inboxUnread.state).toEqual({ count: 7, workspaceKey: 'workspace' })
+    }
+    expect(result.current.notifications.map(item => item.id)).toEqual(['pulse-1', 'n-issue', 'older'])
+  })
+
   it('resumes a scroll with the refreshed cursor', async () => {
     let refresh!: (page: NotificationList) => void
     vi.mocked(fetchInboxNotifications)
@@ -216,7 +233,7 @@ describe('paged inbox', () => {
     expect(fetchInboxNotifications).toHaveBeenCalledTimes(2)
     await act(async () => { refresh(list([dailyPulse], { nextCursor: 'fresh' })) })
     expect(await screen.findByText('Paged issue')).toBeInTheDocument()
-    expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=50&cursor=fresh')
+    expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=50&cursor=fresh&skipUnreadCount=true')
   })
 
   it('applies row actions to the API rows (mark as read)', async () => {
@@ -496,7 +513,7 @@ describe('usePagedInbox', () => {
     await act(async () => { failRefresh(new Error('offline')) })
     await act(async () => { await result.current.loadMore() })
     expect(fetchInboxNotifications).toHaveBeenCalledTimes(4)
-    expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=50&cursor=cursor-1')
+    expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=50&cursor=cursor-1&skipUnreadCount=true')
   })
 
   it('resumes an interrupted next page once with the cursor from reconnect', async () => {
@@ -516,7 +533,7 @@ describe('usePagedInbox', () => {
     expect(fetchInboxNotifications).toHaveBeenCalledTimes(3)
     await act(async () => { refresh(list([dailyPulse], { nextCursor: 'fresh' })) })
     expect(fetchInboxNotifications).toHaveBeenCalledTimes(4)
-    expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=50&cursor=fresh')
+    expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=50&cursor=fresh&skipUnreadCount=true')
     await act(async () => { stale(list([notification({ id: 'stale' })])) })
     expect(result.current.notifications).toEqual([dailyPulse, assignment])
     expect(result.current.loadingMore).toBe(false)
@@ -611,7 +628,7 @@ describe('usePagedInbox', () => {
     await waitFor(() => expect(result.current.notifications.map(item => item.id)).toEqual(['pulse-1']))
     expect(result.current.hasMore).toBe(true)
     await act(async () => { await result.current.loadMore() })
-    expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=50&cursor=cursor-1')
+    expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=50&cursor=cursor-1&skipUnreadCount=true')
     expect(result.current.notifications.map(item => item.id)).toEqual(['pulse-1', 'n-old'])
     expect(result.current.hasMore).toBe(false)
     // A realtime notification patch (app data.notifications) replaces the row.

@@ -1777,6 +1777,11 @@ func (s *SQLiteStore) projectBootstrapForMembership(ctx context.Context, data do
 	} else {
 		data.Invitations = []domain.Invitation{}
 	}
+	return s.finishMembershipProjection(ctx, data, userID, body)
+}
+
+func (s *SQLiteStore) finishMembershipProjection(ctx context.Context, data domain.Bootstrap, userID string, body *bootstrapBodyProjection) (domain.Bootstrap, bool, error) {
+	role := data.ViewerRole
 	if s.BoundedMetadataEnabled() {
 		if err := metadataOutputError(ctx); err != nil {
 			return domain.Bootstrap{}, false, err

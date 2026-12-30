@@ -495,6 +495,7 @@ func (s *loadRigOpStats) add(code int, elapsed time.Duration, cause string, netw
 }
 
 type loadRigDriver struct {
+	viewerPages   atomic.Int64
 	warmupOverlap sync.Map // operation -> *loadRigOverlap
 	fixture       loadRigFixture
 	bases         []string
@@ -631,6 +632,9 @@ func (d *loadRigDriver) requestWith(ctx context.Context, vu *loadRigVU, client *
 	} else if start != 0 && (end == 0 || began.UnixNano() < end) {
 		if clientID != "" {
 			d.projectLag.finish(clientID, err == nil && code >= 200 && code < 300, elapsed, end)
+		}
+		if name == "project.first" && err == nil && code == http.StatusOK && response.Header.Get("X-Flow-Project-Viewer") == "1" {
+			d.viewerPages.Add(1)
 		}
 		d.opStats(name).add(code, elapsed, cause, err != nil, timeout, example, vu.random)
 		if method == http.MethodGet && (name == "page.bootstrap" || os.Getenv("FLOW_LOADRIG_FIRST_BYTE") == "on") {
@@ -1528,6 +1532,7 @@ func (d *loadRigDriver) report(label string, measured time.Duration, vus, stream
 	})
 	return map[string]any{
 		"label": label, "measuredSeconds": seconds, "vus": vus, "replicas": replicas, "overall": overall, "classes": classSummaries, "ops": ops,
+		"projectViewerPages": d.viewerPages.Load(),
 		// Use the request boundaries, excluding setup and in-flight drain.
 		"measurementStartUnixNano": d.startAt.Load(),
 		"measurementEndUnixNano":   d.endAt.Load(),

@@ -33,6 +33,7 @@ type IssueFilter struct {
 
 type IssueRecordQuery struct {
 	dashboard          map[string]map[string]string
+	checkLabelDensity  bool
 	Workspace          string
 	Filter             IssueFilter
 	TeamIDs            []string
@@ -1133,6 +1134,7 @@ const labelDrivenWorkspaceMaxIssues = 2000
 // makes issueRecordTotal's equivalence test check the same SQL the fallback
 // runs.
 func (s *SQLiteStore) issueRecordSelection(ctx context.Context, query IssueRecordQuery) (string, []any, string, string, []any, error) {
+	original := query
 	from, fromArgs, rest, driven := s.labelDrivenIssueSource(ctx, query)
 	if driven {
 		query.Filter = rest
@@ -1147,7 +1149,7 @@ func (s *SQLiteStore) issueRecordSelection(ctx context.Context, query IssueRecor
 		args = append(args, values...)
 	}
 	if query.Nested {
-		root, values, err := s.issueNestedRootClause(query)
+		root, values, err := s.issueNestedRootClause(original)
 		if err != nil {
 			return "", nil, "", "", nil, err
 		}
@@ -1169,8 +1171,12 @@ func (s *SQLiteStore) labelDrivenIssueSource(ctx context.Context, query IssueRec
 	if !ok || len(labelIDs) == 0 {
 		return "issue_records i", nil, IssueFilter{}, false
 	}
-	count, err := s.issueLabelIssueCount(ctx, query.Workspace, labelIDs)
-	if err != nil || count > labelDrivenMaxIssues || len(query.TeamIDs) == 0 && count > labelDrivenWorkspaceMaxIssues {
+	cutoff := labelDrivenMaxIssues
+	if len(query.TeamIDs) == 0 {
+		cutoff = labelDrivenWorkspaceMaxIssues
+	}
+	count, err := s.issueLabelIssueCount(ctx, query.Workspace, labelIDs, cutoff, query.checkLabelDensity)
+	if err != nil || count > cutoff {
 		return "issue_records i", nil, IssueFilter{}, false
 	}
 	clause, labelArgs := bindList("l.label_id", labelIDs)
@@ -1190,13 +1196,17 @@ func (s *SQLiteStore) labelDrivenIssueSource(ctx context.Context, query IssueRec
 	return "(" + subquery + ") labels" + join, values, rest, true
 }
 
-func (s *SQLiteStore) issueLabelIssueCount(ctx context.Context, workspace string, labelIDs []string) (int, error) {
+func (s *SQLiteStore) issueLabelIssueCount(ctx context.Context, workspace string, labelIDs []string, cutoff int, checkDensity bool) (int, error) {
 	clause, args := bindList("l.label_id", labelIDs)
 	// Stop counting at the threshold: a broad label must not pay for a full
 	// count just to learn it is broad.
 	statement := "SELECT COUNT(*) FROM (SELECT 1 FROM issue_label_records l WHERE l.workspace_key=? AND " + clause + " AND " + liveIssueLabelIndexRow + " LIMIT ?) capped"
 	args = append([]any{workspace}, args...)
-	args = append(args, labelDrivenMaxIssues+1)
+	args = append(args, cutoff+1)
+	if checkDensity && len(labelIDs) == 1 {
+		statement += " HAVING COUNT(*) * 2 <= (SELECT total FROM issue_collection_counts WHERE workspace_key=?)"
+		args = append(args, workspace)
+	}
 	var count int
 	err := s.db.QueryRowContext(ctx, statement, args...).Scan(&count)
 	return count, err
@@ -1208,7 +1218,7 @@ func drivableLabelFilter(filter IssueFilter) (IssueFilter, []string, bool) {
 	if ids, ok := labelLeafIDs(filter); ok {
 		return IssueFilter{}, ids, true
 	}
-	if filter.Not != nil || len(filter.Or) > 0 || len(filter.And) == 0 {
+	if filter.Field != "" || filter.Not != nil || len(filter.Or) > 0 || len(filter.And) == 0 {
 		return filter, nil, false
 	}
 	rest := make([]IssueFilter, 0, len(filter.And))
@@ -1293,7 +1303,24 @@ func (s *SQLiteStore) countIssueRecordsSQL(ctx context.Context, query IssueRecor
 
 func (s *SQLiteStore) queryIssueRecordsSQL(ctx context.Context, query IssueRecordQuery) (IssueRecordPage, error) {
 	page := IssueRecordPage{Items: []domain.Issue{}, Total: -1}
-	prefix, prefixArgs, from, where, args, err := s.issueRecordSelection(ctx, query)
+	// Only the MySQL page source sees through the browser's extra AND.
+	// Keep the original filter for cursor scope, totals and later pages.
+	source := query
+	if s.dialect == "mysql" && !query.Reverse && query.Cursor == "" && !query.Nested &&
+		(query.GroupBy == "" || query.GroupBy == "none") && (query.GroupValue == nil || query.GroupBy == "none" && *query.GroupValue == "all") &&
+		len(query.GroupValues)+len(query.GroupCases)+len(query.GroupLabelIDs) == 0 &&
+		len(query.TeamIDs)+len(query.ProjectIDs)+len(query.StateIDs)+len(query.ReleaseIDs)+len(query.IssueIDs) == 0 &&
+		!query.RestrictToIssueIDs && query.Text == "" && query.SearchText == "" {
+		singleAnd := func(f IssueFilter) bool {
+			return len(f.And) == 1 && len(f.Or) == 0 && f.Not == nil && f.Field == "" && f.Operator == "" && len(f.Values) == 0
+		}
+		if f := query.Filter; singleAnd(f) && singleAnd(f.And[0]) {
+			if _, ok := labelLeafIDs(f.And[0].And[0]); ok {
+				source.Filter, source.checkLabelDensity = f.And[0], true
+			}
+		}
+	}
+	prefix, prefixArgs, from, where, args, err := s.issueRecordSelection(ctx, source)
 	if err != nil {
 		return page, err
 	}
@@ -1312,9 +1339,8 @@ func (s *SQLiteStore) queryIssueRecordsSQL(ctx context.Context, query IssueRecor
 	case "title":
 		column = "title"
 	case "customerCount", "customerImportantCount", "customerRevenue":
-		// The reference app's customer orderings: computed per row from the customer request index.
 		column = "customer"
-		expression = customerSortExpression(query.Sort)
+		prefix, from, where, prefixArgs, expression = s.customerOrderSource(query, prefix, from, where, prefixArgs)
 	default:
 		return page, ErrIssueQuery
 	}

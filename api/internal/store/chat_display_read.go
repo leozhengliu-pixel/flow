@@ -233,3 +233,11 @@ func (r *ChatDisplayRead) review(ctx context.Context, node metadataLogicalNode, 
 	}
 	return err
 }
+
+// ChatReviewStored checks an exact review ID after a local display miss.
+func (s *SQLiteStore) ChatReviewStored(ctx context.Context, workspace, id string) (bool, error) {
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, id})
+	var found bool
+	err := s.db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM workspace_metadata_records WHERE workspace_key=? AND field='reviews' AND "+s.metadataRecordKeyEquals("record_key", "?")+filter+")", args...).Scan(&found)
+	return found, err
+}

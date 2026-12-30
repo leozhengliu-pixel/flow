@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -22,10 +23,12 @@ type serverBackground struct {
 	cancelServing context.CancelFunc
 	done          chan struct{}
 
-	mu        sync.Mutex
-	running   int
-	stoppedAt time.Time
-	timers    map[*time.Timer]struct{}
+	mu         sync.Mutex
+	running    int
+	listAudits []listAuditBatch
+	dropped    int
+	stoppedAt  time.Time
+	timers     map[*time.Timer]struct{}
 }
 
 // startBackgroundWorkers is called by main after installing the handler's
@@ -117,6 +120,59 @@ func (b *serverBackground) finish() {
 	if !b.stoppedAt.IsZero() && b.running == 0 {
 		close(b.done)
 	}
+}
+
+type listAuditBatch struct {
+	count int
+	run   func(context.Context)
+}
+
+// The first batch reserves the drain under the same lock as stop.
+func (s *server) queueListAudit(count int, job func(context.Context)) {
+	b := s.backgroundWork()
+	b.mu.Lock()
+	if b.ctx.Err() != nil {
+		b.mu.Unlock()
+		slog.Warn("list audit entries dropped", "count", count)
+		return
+	}
+	if len(b.listAudits) >= 32 {
+		b.dropped += count
+		b.mu.Unlock()
+		return
+	}
+	b.listAudits = append(b.listAudits, listAuditBatch{count, job})
+	if len(b.listAudits) == 1 {
+		b.running++
+		go func() {
+			defer b.finish()
+			b.mu.Lock()
+			for len(b.listAudits) > 0 {
+				batch, dropped := b.listAudits[0], b.dropped
+				b.dropped = 0
+				if b.ctx.Err() != nil {
+					for _, pending := range b.listAudits {
+						dropped += pending.count
+					}
+					b.listAudits = nil
+					b.mu.Unlock()
+					slog.Warn("list audit entries dropped", "count", dropped)
+					return
+				}
+				b.mu.Unlock()
+				if dropped > 0 {
+					slog.Warn("list audit entries dropped", "count", dropped)
+				}
+				ctx, cancel := context.WithTimeout(b.ctx, time.Second)
+				batch.run(ctx)
+				cancel()
+				b.mu.Lock()
+				b.listAudits[0], b.listAudits = listAuditBatch{}, b.listAudits[1:]
+			}
+			b.mu.Unlock()
+		}()
+	}
+	b.mu.Unlock()
 }
 
 func (s *server) goBackground(run func(context.Context)) bool {

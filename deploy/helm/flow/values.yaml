@@ -284,6 +284,8 @@ config:
   # them.
   # A null entry in server.env leaves the variable unset in the file.
   #   file:
+  #     server:
+  #       listReads: {windowSeconds: 600, signal: 1700000, refusal: 4200000, refuse: false}
   #     defaults:
   #       user:
   #         language: zh-CN

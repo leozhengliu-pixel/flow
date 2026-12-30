@@ -149,6 +149,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		s.mu.RUnlock()
 	}
 	var event domain.DomainEvent
+	var unanswered *sqlTx
 	var realtime json.RawMessage
 	var creationWorkspaceID, creationViewerID, refreshEpoch string
 	refreshCreation := creation != nil && eventType == "comment.created" && s.metadataResidency.requireCoverage
@@ -633,7 +634,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 				return err
 			}
 		} else if fallback {
-			if err := attempt.persistNativeNotifications(ctx, tx, workspace, ids[0], groups, channels); err != nil {
+			if err := attempt.persistNativeNotifications(ctx, tx, workspace, ids[0], groups, channels, nil, true); err != nil {
 				return err
 			}
 		} else {
@@ -735,6 +736,9 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			return ErrAuthForbidden
 		}
 		if err := tx.commit(afterCommit); err != nil {
+			if errors.Is(err, ErrCommitOutcomeUnknown) {
+				unanswered = tx
+			}
 			return err
 		}
 		if capture := tx.metadataCommitStamps[workspace]; inputsChecked && capture != nil &&
@@ -789,6 +793,10 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 	if metadataWritten {
 		s.dropMetadataCache(ctx, workspace)
 	}
+	if unanswered != nil {
+		s.recoverDiscussionEvent(ctx, unanswered, workspace, event, realtime)
+		return err
+	}
 	if err != nil {
 		if creation != nil && sqliteBusy(err) && !MayHaveCommitted(err) {
 			return errors.Join(ErrDatabaseWriteBusy, err)
@@ -801,6 +809,19 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 	s.publishMutation(ctx, workspace, event, realtime)
 	traceMark(ctx, "publish")
 	return nil
+}
+
+// Check the attempted event outside the request snapshot and write lock.
+// A committed event may still be waiting for its sequence.
+func (s *SQLiteStore) recoverDiscussionEvent(ctx context.Context, tx *sqlTx, workspace string, event domain.DomainEvent, realtime json.RawMessage) {
+	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	check = context.WithValue(check, workspaceReadKey{}, nil)
+	var found int
+	if s.db.QueryRowContext(s.db.withCriticalReads(check), "SELECT 1 FROM domain_events WHERE id=?", event.ID).Scan(&found) == nil {
+		tx.sequenceCommittedEvents()
+		s.publishMutation(ctx, workspace, event, realtime)
+	}
 }
 
 // Both authorization and mutation retry from a fresh SQL snapshot after

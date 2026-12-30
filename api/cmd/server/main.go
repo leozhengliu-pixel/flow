@@ -146,6 +146,7 @@ type server struct {
 	agentApprovals                 map[string]*agentApproval
 	agentElicitations              map[string]*agentElicitation
 	importSlots                    chan struct{}
+	importSizes                    importSizeCache
 	// Loop run execution: budgets (nil reads FLOW_LOOP_* variables), the
 	// runs executing in this process and the lease owner name.
 	loopRunLimits         atomic.Pointer[loopRunLimits]
@@ -370,7 +371,7 @@ func main() {
 
 	var handler http.Handler
 	_ = telemetry.RunStartupPhase(shutdownSignal, telemetry.StartupServerSetup, func() error {
-		handler = newHandler(s)
+		handler = newHandler(s).next // Each listener guards its entire dispatch, including startup.
 		return nil
 	})
 	if recorder != nil {
@@ -473,7 +474,7 @@ func runHealthcheck() int {
 	return 0
 }
 
-func newHandler(s *server) http.Handler {
+func newHandler(s *server) pathGuard {
 	if s.metadataGate == nil {
 		s.metadataGate = metadataReadGateFromEnv(s.store != nil && s.store.BoundedMetadataEnabled())
 	}
@@ -1268,7 +1269,7 @@ func newHandler(s *server) http.Handler {
 	handler = compressAPIResponses(s.signedFileURLs(apiErrorEnvelope(boundIssueBootstrapFirstByte(requestBodyBudget(s.documentRequestBodies(stripQueryNUL(handler)))))))
 	handler = s.cors(admitLegacyDownloads(mux, handler, compatibilityBootstrapBudget))
 	handler = withForwardingPolicy(forwarding, withSecurityHeaders(security, recoverPanics(requestLog(mux, s.routeBrowserTelemetry(mux, handler)))))
-	return telemetryHandler(s.telemetry, mux, handler, s.browserTelemetry != nil)
+	return pathGuard{next: telemetryHandler(s.telemetry, mux, handler, s.browserTelemetry != nil), policy: security}
 }
 
 // serverRoute reports whether path is answered by the API rather than the
@@ -3013,9 +3014,14 @@ func (s *server) listNotifications(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	query := store.NotificationQuery{Workspace: data.Workspace.URLKey, UserID: requestActor(s, r).ID, IncludeArchived: includeArchived, IncludeDeleted: includeDeleted, IncludeSnoozed: includeSnoozed, Read: read, Cursor: r.URL.Query().Get("cursor"), Limit: limit}
+	query := store.NotificationQuery{Workspace: data.Workspace.URLKey, UserID: requestActor(s, r).ID, IncludeArchived: includeArchived, IncludeDeleted: includeDeleted, IncludeSnoozed: includeSnoozed, Read: read, Cursor: r.URL.Query().Get("cursor"), Limit: listPageSize(r, limit)}
 	query.ID, query.PendingDesktop = id, pendingDesktop
-	query.SkipUnreadCount = id != "" || pendingDesktop
+	skip, ok := queryBool(w, r, "skipUnreadCount")
+	if !ok {
+		return
+	}
+	skip = skip && query.Cursor != ""
+	query.SkipUnreadCount = id != "" || pendingDesktop || skip
 	var result store.NotificationPage
 	var err error
 	if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok && apiKeyTeamRestrictionSelected(key) {
@@ -3047,6 +3053,10 @@ func (s *server) listNotifications(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		issueRecordsError(w, err)
+		return
+	}
+	if skip {
+		writeJSON(w, http.StatusOK, publicapi.InboxContinuation{Notifications: result.Notifications, NextCursor: result.NextCursor, HasMore: result.HasMore})
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
@@ -4542,16 +4552,24 @@ func (s *server) deleteInitiativeUpdate(w http.ResponseWriter, r *http.Request) 
 		if !canEditPulseUpdate(data, updates[index].User) {
 			return store.ErrAuthForbidden
 		}
+		source := pulseHealthSource(initiative.UpdatedAt, updates[0].EditedAt, len(updates), func(i int) time.Time { return updates[i].CreatedAt })
+		suppliedHealth := source == index && updates[index].Health == initiative.Health
 		stageFileCleanup(postCommit, data.Workspace.URLKey, attachmentUploadNames(updates[index].Attachments))
 		removed := updates[index]
 		removed.Snapshot = nil
 		payload.Child.Entity = removed
 		updates = slices.Delete(updates, index, index+1)
 		data.InitiativeUpdates[id] = updates
-		initiative.Health = "noUpdate"
-		if len(updates) > 0 {
-			initiative.Health = updates[0].Health
+		if !suppliedHealth {
+			return nil
 		}
+		if len(updates) > 0 {
+			sortInitiativeUpdates(updates)
+			initiative.Health = updates[0].Health
+			initiative.UpdatedAt = updates[0].CreatedAt
+			return nil
+		}
+		initiative.Health = "noUpdate"
 		initiative.UpdatedAt = time.Now().UTC()
 		return nil
 	})
@@ -5186,14 +5204,17 @@ func (s *server) deleteProjectUpdate(w http.ResponseWriter, r *http.Request) {
 		if !canEditPulseUpdate(data, updates[index].User) {
 			return store.ErrAuthForbidden
 		}
+		source := pulseHealthSource(project.UpdatedAt, updates[0].EditedAt, len(updates), func(i int) time.Time { return updates[i].CreatedAt })
+		suppliedHealth := source == index && updates[index].Health == project.Health
 		stageFileCleanup(postCommit, data.Workspace.URLKey, attachmentUploadNames(updates[index].Attachments))
 		removed := updates[index]
 		removed.Snapshot = nil // stored for diffs only
 		payload.Child.Entity = removed
 		remaining := slices.Delete(updates, index, index+1)
 		data.ProjectUpdates[projectID] = remaining
-		if index == 0 {
+		if suppliedHealth {
 			if len(remaining) > 0 {
+				sortProjectUpdates(remaining)
 				project.Health = remaining[0].Health
 				project.UpdatedAt = remaining[0].CreatedAt
 			} else {
@@ -5659,6 +5680,10 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		for _, issue := range data.Issues {
 			versionsBefore[issue.ID] = issue.Version
 		}
+		var replacement []domain.IssueLabel
+		if bounded && input.Update.LabelIDs != nil && !editSet {
+			replacement = labelsByID(data, *input.Update.LabelIDs)
+		}
 		for _, id := range input.IssueIDs {
 			issue, err := issueByID(data, id)
 			if err != nil {
@@ -5673,7 +5698,7 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 			if err := refuseNewFormerMemberDescriptionMentions(data, issue, input.Update); err != nil {
 				return err
 			}
-			changes, err := applyUpdate(data, issue, input.Update, &editQuery)
+			changes, err := applyUpdateWithLabels(data, issue, input.Update, replacement, &editQuery)
 			if err != nil {
 				return err
 			}
@@ -5712,6 +5737,9 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 				postCommit.BatchTargets[current.ID] = current.Version > versionsBefore[current.ID]
 				if !editSet || postCommit.BatchTargets[current.ID] {
 					updated[index] = *current
+					if replacement != nil {
+						updated[index].Labels = replacement
+					}
 				}
 			}
 		}
@@ -5926,6 +5954,10 @@ func (s *server) updateComment(w http.ResponseWriter, r *http.Request) {
 		} else {
 			eventType = "comment.unresolved"
 		}
+	}
+	if attempt, _ := r.Context().Value(discussionAttemptKey{}).(*discussionAttempt); attempt != nil {
+		attempt.plain = commentUpdateHasBody(input) && !strings.Contains(input.Body, "@") &&
+			input.BodyData == nil && input.Resolved == nil && input.ThreadSummary == nil
 	}
 	err := s.store.MutateWorkspace(discussionContext(r, commentID, input.Body, input.BodyData), workspaceKey(r), eventType, issueID, commentUpdatedPayload{CommentUpdateInput: input, CommentID: commentID}, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.Comments[issueID], func(comment domain.Comment) bool { return comment.ID == commentID })
@@ -6688,6 +6720,10 @@ func applyNotificationUpdate(notification *domain.Notification, input domain.Not
 }
 
 func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.IssueUpdateInput, views ...*store.IssueRecordQuery) (map[string]string, error) {
+	return applyUpdateWithLabels(data, issue, input, nil, views...)
+}
+
+func applyUpdateWithLabels(data *domain.Bootstrap, issue *domain.Issue, input domain.IssueUpdateInput, replacement []domain.IssueLabel, views ...*store.IssueRecordQuery) (map[string]string, error) {
 	if input.Estimate != nil && *input.Estimate < 0 && *input.Estimate != -1 {
 		return nil, fmt.Errorf("%w: invalid estimate", errInvalid)
 	}
@@ -7073,7 +7109,11 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 			changes["labels"] = strings.Join(issueLabelIDs(next), ",")
 		}
 	} else if input.LabelIDs != nil {
-		issue.Labels = labelsByIDForResource(data, *input.LabelIDs, "issue")
+		if replacement == nil {
+			issue.Labels = labelsByIDForResource(data, *input.LabelIDs, "issue")
+		} else {
+			issue.Labels = replacement
+		}
 		if len(issue.Labels) != len(*input.LabelIDs) {
 			return nil, fmt.Errorf("%w: unknown label", errInvalid)
 		}

@@ -131,7 +131,7 @@ func (s *server) scaleWindow(w http.ResponseWriter, r *http.Request) {
 	if query.Now == "" {
 		query.Now = time.Now().UTC().Format(time.RFC3339Nano)
 	}
-	limit, err := syncPageNumber(values.Get("limit"), 100, 1, 100)
+	limit, err := syncPageNumber(values.Get("limit"), maxPageSize, 1, maxPageSize)
 	if err != nil {
 		writeSyncError(w, err)
 		return
@@ -151,6 +151,10 @@ func (s *server) scaleWindow(w http.ResponseWriter, r *http.Request) {
 	data := snapshot.Data
 	revision := snapshot.Revision
 	binding := values.Get("window") + ":" + revision
+	// Offsets from the previous order must restart at the first page.
+	if values.Get("kind") == "projects" {
+		binding = "project-order-v3:" + binding
+	}
 	position, err := s.store.OpenScaleCursor(r.Context(), access, values.Get("kind"), binding, values.Get("cursor"))
 	if err != nil {
 		writeSyncError(w, err)
@@ -358,6 +362,9 @@ noCustomers:
 	leadRows := []scaleInsightRow{}
 	leadIndex := map[string]int{}
 	for _, project := range data.Projects {
+		if project.ArchivedAt != nil {
+			continue
+		}
 		if len(query.TeamIDs) > 0 && !slices.ContainsFunc(project.TeamIDs, func(id string) bool { return slices.Contains(query.TeamIDs, id) }) {
 			continue
 		}
@@ -407,6 +414,9 @@ noCustomers:
 		if row.Count > 0 {
 			page.Insights["health"] = append(page.Insights["health"], row)
 		}
+	}
+	if query.Display.Grouping == "" || query.Display.Grouping == "No grouping" {
+		query.Display.SubGrouping = ""
 	}
 	groups := scaleProjectGroups(projects, query.Display.Grouping, query.Display.ShowEmptyGroups, data, query)
 	if query.Display.GroupOrder == "desc" {
@@ -655,6 +665,31 @@ func scaleProjectStatus(p domain.Project, statuses []domain.ProjectStatus) domai
 	return p.Status
 }
 
+func scaleDateField(field string) bool {
+	return field == "Start date" || field == "Target date"
+}
+
+// Periods store the first day for starts and the last day for targets,
+// including fiscal quarters, half years and years.
+func scaleProjectDate(p *domain.Project, field string) string {
+	if field == "Start date" {
+		return scaleString(p.StartDate)
+	}
+	return scaleString(p.TargetDate)
+}
+
+// Descending lists reverse the stable result, including ties. Place
+// missing values first before that reversal so they always finish last.
+func scaleMissingLast(aMissing, bMissing, descending bool) int {
+	if aMissing == bMissing {
+		return 0
+	}
+	if aMissing == descending {
+		return -1
+	}
+	return 1
+}
+
 func scaleProjectGroups(projects []domain.Project, grouping string, empty bool, data domain.Bootstrap, q scaleQuery) []scaleGroup {
 	statuses := data.ProjectStatuses
 	groups := []scaleGroup{}
@@ -697,6 +732,21 @@ func scaleProjectGroups(projects []domain.Project, grouping string, empty bool, 
 	}
 	if len(groups) == 0 && (grouping == "" || grouping == "No grouping") {
 		add("all-projects", "All projects", nil)
+	}
+	if scaleDateField(grouping) {
+		descending := grouping == q.Display.Grouping && q.Display.GroupOrder == "desc"
+		month := func(g scaleGroup) string {
+			date := scaleProjectDate(&g.Projects[0], grouping)
+			return date[:min(7, len(date))]
+		}
+		slices.SortStableFunc(groups, func(a, b scaleGroup) int {
+			x, y := month(a), month(b)
+			if x == "" || y == "" {
+				return scaleMissingLast(x == "", y == "", descending)
+			}
+			return strings.Compare(x, y)
+		})
+		return groups
 	}
 	statusOrder := scaleStatuses(statuses, q.Display.Layout)
 	rank := func(g scaleGroup) int {
@@ -764,7 +814,7 @@ func scaleSortProjects(projects []domain.Project, q scaleQuery, data domain.Boot
 				return 4, "", true
 			}
 			return float64(p.Priority - 1), "", true
-		case "Health", "Health updated":
+		case "Health":
 			return float64(slices.Index([]string{"onTrack", "atRisk", "offTrack", "noUpdate"}, p.Health)), "", true
 		case "Status":
 			status := scaleProjectStatus(p, statuses)
@@ -773,26 +823,6 @@ func scaleSortProjects(projects []domain.Project, q scaleQuery, data domain.Boot
 				return 9007199254740991, "", true
 			}
 			return float64(index), "", true
-		case "Start date":
-			date := scaleString(p.StartDate)
-			if date == "" {
-				date = "9999-12-31"
-			}
-			parsed, err := time.Parse("2006-01-02", date)
-			if err == nil && date != "9999-12-31" {
-				date = scaleMonth(parsed, []string{q.DateLocale})
-			}
-			return 0, date, false
-		case "Target date":
-			date := scaleString(p.TargetDate)
-			if date == "" {
-				date = "9999-12-31"
-			}
-			parsed, err := time.Parse("2006-01-02", date)
-			if err == nil && date != "9999-12-31" {
-				date = scaleMonth(parsed, []string{q.DateLocale})
-			}
-			return 0, date, false
 		case "Customer count", "Customer revenue", "Important count":
 			v := 0.0
 			if summary := customers[p.ID]; summary != nil {
@@ -845,8 +875,22 @@ func scaleSortProjects(projects []domain.Project, q scaleQuery, data domain.Boot
 		}
 		return project.UpdatedAt
 	}
+	descending := q.Display.OrderingDirection == "desc"
 	slices.SortStableFunc(projects, func(a, b domain.Project) int {
 		switch q.Display.Ordering {
+		case "Start date", "Target date":
+			x, y := scaleProjectDate(&a, q.Display.Ordering), scaleProjectDate(&b, q.Display.Ordering)
+			if x == "" || y == "" {
+				return scaleMissingLast(x == "", y == "", descending)
+			}
+			return strings.Compare(x, y)
+		case "Health updated":
+			x, xOK := latest[a.ID]
+			y, yOK := latest[b.ID]
+			if !xOK || !yOK {
+				return scaleMissingLast(!xOK, !yOK, descending)
+			}
+			return x.Compare(y)
 		case "Created":
 			return a.CreatedAt.Compare(b.CreatedAt)
 		case "Updated":
@@ -869,7 +913,7 @@ func scaleSortProjects(projects []domain.Project, q scaleQuery, data domain.Boot
 		}
 		return d
 	})
-	if q.Display.OrderingDirection == "desc" && q.Display.Ordering != "Relevance" {
+	if descending && q.Display.Ordering != "Relevance" {
 		slices.Reverse(projects)
 	}
 }

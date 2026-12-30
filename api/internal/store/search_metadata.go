@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -299,25 +300,73 @@ func (s *SQLiteStore) searchMetadataCollection(ctx context.Context, policy domai
 	lastValue, lastID := "", ""
 	accepted := 0
 	var acceptedKeys []string
-	for accepted < limit {
+	// Only reuse membership inside a fixed catalog snapshot. Precomputed hits
+	// already have their own bound and do not re-evaluate the terms.
+	read, _ := ctx.Value(workspaceReadKey{}).(workspaceRead)
+	const keyLimit = 4096
+	fetchSize, room := pageSize, 0
+	var release func()
+	// Keep the exact page cap when MySQL already filters project teams. Titles
+	// keep the 64-row walk: MySQL compares long sort keys only in part.
+	if pageSize == 64 && useCatalog && q.Scope.Sort != "title" && q.hits == nil && read.database == s.db && read.reader != nil &&
+		(read.reader.repeatableRead || read.reader.dialect == "sqlite") {
+		const allowance = 4 << 20
+		if _, free, err := s.tryMetadataWork(ctx, allowance, true); err == nil {
+			fetchSize, room = (limit+63)/64*64, allowance
+			release = sync.OnceFunc(free)
+			defer release()
+		}
+	}
+	var pending []searchMetadataPageRow
+	more := true
+	for accepted < limit && (more || len(pending) > 0) {
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		pageWhere, pageArgs := where, slices.Clone(args)
-		if lastID != "" {
-			op := "<"
-			if direction == "ASC" {
-				op = ">"
-			}
-			pageWhere += " AND (" + orderExpr + op + "? OR (" + orderExpr + "=? AND record_key>?))"
-			pageArgs = append(pageArgs, lastValue, lastValue, lastID)
-		}
-		// Pick the page by key and sort value first, then compute the output
-		// columns for that page only; the planner would otherwise evaluate
-		// every jsonText column for every matching row before sorting.
-		page := "SELECT record_key," + orderExpr + " AS sort_value FROM " + source + " WHERE " + pageWhere + " ORDER BY " + orderExpr + " " + direction + ",record_key ASC LIMIT " + strconv.Itoa(pageSize)
 		pageDone := startSearchMetadataPhase(ctx, "page_"+kind.kind)
-		rows, err := s.readSearchMetadataPage(ctx, s.searchMetadataPageSQL(page, direction, records, column, fields, pageSize), append(pageArgs, q.Scope.Workspace, kind.field), len(fields))
+		if len(pending) == 0 {
+			pending = nil
+			pageWhere, pageArgs := where, slices.Clone(args)
+			if lastID != "" {
+				if room > 0 {
+					fetchSize = keyLimit
+				}
+				op := "<"
+				if direction == "ASC" {
+					op = ">"
+				}
+				pageWhere += " AND (" + orderExpr + op + "? OR (" + orderExpr + "=? AND record_key>?))"
+				pageArgs = append(pageArgs, lastValue, lastValue, lastID)
+			}
+			// Select keys before projecting JSON so only this page needs parsing.
+			page := "SELECT record_key," + orderExpr + " AS sort_value FROM " + source + " WHERE " + pageWhere + " ORDER BY " + orderExpr + " " + direction + ",record_key ASC LIMIT " + strconv.Itoa(fetchSize)
+			if fetchSize == keyLimit {
+				pending, err = s.readSearchMetadataPage(ctx, page, pageArgs, 0, room)
+			} else {
+				statement := s.searchMetadataPageSQL(page, direction, records, column, fields, fetchSize)
+				pending, err = s.readSearchMetadataPage(ctx, statement, append(pageArgs, q.Scope.Workspace, kind.field), len(fields), room)
+			}
+			if err != nil || len(pending) == 0 {
+				pageDone()
+				if room > 0 && err == ErrMetadataWorkBudget {
+					release()
+					fetchSize, room = pageSize, 0
+					continue
+				}
+				if err != nil {
+					return result, err
+				}
+				break
+			}
+			more = len(pending) == fetchSize
+		}
+		n := min(pageSize, len(pending))
+		rows := pending[:n]
+		pending = pending[n:]
+		if fetchSize == keyLimit {
+			rows = slices.Clone(rows)
+			err = s.loadSearchMetadataShells(ctx, q.Scope.Workspace, kind.field, fields, rows)
+		}
 		pageDone()
 		if err != nil {
 			return result, err
@@ -346,11 +395,12 @@ func (s *SQLiteStore) searchMetadataCollection(ctx context.Context, policy domai
 			}
 		}
 		visibilityDone()
-		if len(rows) < pageSize {
-			break
-		}
 		last := rows[len(rows)-1]
 		lastID, lastValue = last.Key, last.Sort
+	}
+	if room > 0 {
+		pending = nil
+		release()
 	}
 	if len(acceptedKeys) > 0 {
 		textDone := startSearchMetadataPhase(ctx, "text_"+kind.kind)
@@ -414,7 +464,12 @@ func mysqlSearchProjectTeams(teamIDs string, allowed map[string]bool, allowTeaml
 }
 
 func (s *SQLiteStore) searchMetadataPageSQL(page, direction, table, column string, fields []string, pageSize int) string {
-	from := "(" + page + ") p JOIN " + table + " r ON r.workspace_key=? AND r.field=? AND " + s.metadataRecordKeyEquals("r.record_key", "p.record_key")
+	join := " JOIN "
+	if s.dialect == "sqlite" && pageSize > 64 {
+		// Keep the limited page first so each row drives one record key lookup.
+		join = " CROSS JOIN "
+	}
+	from := "(" + page + ") p" + join + table + " r ON r.workspace_key=? AND r.field=? AND " + s.metadataRecordKeyEquals("r.record_key", "p.record_key")
 	prefix := ""
 	if s.dialect == "postgres" {
 		// Select the page once. Under a low row estimate PostgreSQL ran the
@@ -894,20 +949,70 @@ type searchMetadataPageRow struct {
 	Values    []sql.NullString
 }
 
-func (s *SQLiteStore) readSearchMetadataPage(ctx context.Context, statement string, args []any, width int) ([]searchMetadataPageRow, error) {
+// The list owns the sort values. Fetch only the selected shells, then
+// restore list order without retaining decoded fields in the key buffer.
+func (s *SQLiteStore) loadSearchMetadataShells(ctx context.Context, workspace, field string, fields []string, rows []searchMetadataPageRow) error {
+	keys := make([]string, len(rows))
+	for i := range rows {
+		keys[i] = rows[i].Key
+	}
+	clause, args := bindList("record_key", keys)
+	page := "SELECT record_key,'' AS sort_value FROM metadata_catalog WHERE workspace_key=? AND field=? AND " + clause
+	statement := s.searchMetadataPageSQL(page, "ASC", "metadata_catalog", "summary", fields, len(rows))
+	args = append(append([]any{workspace, field}, args...), workspace, field)
+	shells, err := s.readSearchMetadataPage(ctx, statement, args, len(fields), 0)
+	if err != nil {
+		return err
+	}
+	byKey := make(map[string][]sql.NullString, len(rows))
+	for _, shell := range shells {
+		byKey[shell.Key] = shell.Values
+	}
+	for i := range rows {
+		rows[i].Values = byKey[rows[i].Key]
+		if rows[i].Values == nil {
+			return sql.ErrNoRows
+		}
+	}
+	return nil
+}
+
+func (s *SQLiteStore) readSearchMetadataPage(ctx context.Context, statement string, args []any, width, room int) ([]searchMetadataPageRow, error) {
 	rows, err := s.db.QueryContext(ctx, statement, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var result []searchMetadataPageRow
+	used := 0
 	for rows.Next() {
 		row := searchMetadataPageRow{Values: make([]sql.NullString, width)}
 		dest := append(make([]any, 0, width+2), &row.Key, &row.Sort)
 		for i := range row.Values {
 			dest = append(dest, &row.Values[i])
 		}
-		if err := rows.Scan(dest...); err != nil {
+		err := rows.Scan(dest...)
+		// SQLite keys and title sort values can vary in size. Count retained
+		// strings and row storage before extending a page beyond 64 shells.
+		if room > 0 && err == nil {
+			used += len(row.Key) + len(row.Sort) + 128 + width*24
+			for _, v := range row.Values {
+				used += len(v.String)
+			}
+			if used > room && (width == 0 || len(result) >= 64) {
+				err = ErrMetadataWorkBudget
+			}
+		}
+		if err != nil {
+			// Keep cancellation active through the end of the result.
+			for rows.Next() {
+			}
+			if drain := rows.Err(); drain != nil {
+				if err == ErrMetadataWorkBudget {
+					return nil, drain
+				}
+				return nil, errors.Join(err, drain)
+			}
 			return nil, err
 		}
 		result = append(result, row)

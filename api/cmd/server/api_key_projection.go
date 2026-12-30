@@ -76,9 +76,9 @@ func (s *server) queryAPIKeyNotifications(ctx context.Context, key domain.APIKey
 	result := store.NotificationPage{Notifications: []domain.Notification{}}
 	limit := query.Limit
 	if limit <= 0 {
-		limit = 100
+		limit = maxPageSize
 	}
-	limit = min(limit, 500)
+	limit = listPageSize(nil, limit)
 	scanned := query
 	scanned.Limit, scanned.SkipUnreadCount = 500, true
 	request := (&http.Request{}).WithContext(context.WithValue(ctx, apiKeyContextKey{}, key))
@@ -107,7 +107,9 @@ func (s *server) queryAPIKeyNotifications(ctx context.Context, key domain.APIKey
 		store.RedactUserTeams(&result.Notifications[i].Actor, func(id string) bool { return slices.Contains(key.TeamIDs, id) })
 	}
 	var err error
-	result.UnreadCount, err = s.scopedNotificationUnreadCount(ctx, key, data, query)
+	if !query.SkipUnreadCount {
+		result.UnreadCount, err = s.scopedNotificationUnreadCount(ctx, key, data, query)
+	}
 	return result, err
 }
 
