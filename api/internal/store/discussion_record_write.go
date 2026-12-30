@@ -185,20 +185,7 @@ func (s *SQLiteStore) tryDiscussionWrite(ctx context.Context, workspace, eventTy
 		}
 		return former
 	}
-	if err := attempt.reserveContent(ctx, *data, payload); err != nil {
-		return nil, err
-	}
-	// Keep the fixed callback allowance for every write. Only mentions
-	// can create notices on edits, even when replies supply a summary.
-	var audience domain.Bootstrap
-	if inputs.notifies() {
-		audience = *data
-		if inputs.mentionsOnly() {
-			audience.Comments = nil
-			audience.Issues = []domain.Issue{{ID: write.IssueID}}
-		}
-	}
-	if err := attempt.reserveCallbackNotifications(ctx, audience, 1); err != nil {
+	if err := inputs.reserveDiscussionCallback(ctx, payload); err != nil {
 		return nil, err
 	}
 	before := domain.Bootstrap{Issues: data.Issues, Comments: data.Comments, ThreadSubscriptions: data.ThreadSubscriptions}
@@ -306,6 +293,27 @@ func (s *SQLiteStore) tryDiscussionWrite(ctx context.Context, workspace, eventTy
 	}
 	traceMark(ctx, "persist")
 	return &discussionCommit{event: event, realtime: outputs.RealtimePayload, metadata: tx.metadataWritten}, nil
+}
+
+func (inputs *discussionWriteInputs) reserveDiscussionCallback(ctx context.Context, payload any) error {
+	data := inputs.data
+	if err := inputs.reserveContent(ctx, *data, payload); err != nil {
+		return err
+	}
+	// Keep the fixed callback allowance for every write. Only mentions
+	// can create notices on edits, even when replies supply a summary.
+	var audience domain.Bootstrap
+	if inputs.notifies() {
+		audience = *data
+		if inputs.mentionsOnly() {
+			audience.Comments = nil
+			audience.Issues = []domain.Issue{{ID: inputs.write.IssueID}}
+		}
+	}
+	if err := inputs.reserveCallbackNotifications(ctx, audience, 1); err != nil {
+		return err
+	}
+	return nil
 }
 
 // persist writes what the callback changed. Other comments of the thread and
@@ -558,20 +566,7 @@ func (r *discussionWriteInputs) installedSubscriptions(ctx context.Context, sour
 	}
 	read := &issueHotInputs{store: r.owner.store, source: source}
 	r.owner.release = append(r.owner.release, read.close)
-	issues := map[string]bool{r.write.IssueID: true}
-	threads := map[string]bool{r.subscriptionThread: true}
-	index, _, _ := metadataLogicalField("threadSubscriptions")
-	ordinals = make([]int, 0, len(before))
-	err = source.fields[index].Children(ctx, func(ordinal reflect.Value, record metadataLogicalNode) error {
-		if match, err := issueHotMatches(ctx, record, "CommentID", threads); err != nil || !match {
-			return err
-		}
-		if match, err := issueHotMatches(ctx, record, "IssueID", issues); err != nil || !match {
-			return err
-		}
-		ordinals = append(ordinals, int(ordinal.Int()))
-		return read.appendSelected(ctx, index, []metadataLogicalIndexed{{node: record}})
-	})
+	ordinals, err = read.selectDiscussionThread(ctx, r.write.IssueID, r.subscriptionThread)
 	if err != nil {
 		return nil, nil, nil, false, err
 	}

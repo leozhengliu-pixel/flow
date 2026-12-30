@@ -205,22 +205,8 @@ func (s *SQLiteStore) loadIssueDiscussionInputs(ctx context.Context, workspace s
 	if err := read.discussionUsers(ctx, users, recipients); err != nil {
 		return nil, err
 	}
-	for _, selection := range []struct {
-		field string
-		keys  map[string]bool
-		names []string
-	}{
-		{"teams", teams, nil},
-		{"states", states, nil},
-		{"labels", labels, nil},
-		{"projects", projects, []string{"ID", "Name", "Icon", "Color"}},
-	} {
-		if len(selection.keys) == 0 {
-			continue
-		}
-		if err := read.selectSliceByID(ctx, selection.field, selection.keys, selection.names...); err != nil {
-			return nil, err
-		}
+	if err := read.selectDiscussionReferences(ctx, teams, states, labels, projects); err != nil {
+		return nil, err
 	}
 	if err := read.selectMap(ctx, "teamSettings", teams, "ResolvedSummaries", "Timezone"); err != nil {
 		return nil, err
@@ -254,4 +240,39 @@ func (s *SQLiteStore) loadIssueDiscussionInputs(ctx context.Context, workspace s
 		target.Field(index).Set(input.Field(index))
 	}
 	return read, nil
+}
+
+// The two writers share the reference keys. This one projects their values
+// from the installed generation held through the callback and publication.
+func (read *issueHotInputs) installedDiscussionReferences(ctx context.Context, data *domain.Bootstrap, keys map[string]map[string]bool) error {
+	if err := read.selectSliceByID(ctx, "users", keys["users"]); err != nil {
+		return err
+	}
+	if err := read.selectDiscussionReferences(ctx, keys["teams"], keys["states"], keys["labels"], keys["projects"]); err != nil {
+		return err
+	}
+	data.Users, data.Teams, data.States = read.data.Users, read.data.Teams, read.data.States
+	data.Labels, data.Projects = read.data.Labels, read.data.Projects
+	return nil
+}
+
+func (read *issueHotInputs) selectDiscussionReferences(ctx context.Context, teams, states, labels, projects map[string]bool) error {
+	for _, selection := range []struct {
+		field string
+		keys  map[string]bool
+		names []string
+	}{
+		{"teams", teams, nil},
+		{"states", states, nil},
+		{"labels", labels, nil},
+		{"projects", projects, []string{"ID", "Name", "Icon", "Color"}},
+	} {
+		if len(selection.keys) == 0 {
+			continue
+		}
+		if err := read.selectSliceByID(ctx, selection.field, selection.keys, selection.names...); err != nil {
+			return err
+		}
+	}
+	return nil
 }

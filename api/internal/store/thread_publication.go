@@ -8,11 +8,33 @@ import (
 )
 
 type discussionThreadTargetKey struct{}
+type discussionThreadOrdinalsKey struct{}
+
+// Preserve the installed order, including duplicate IDs. An empty, non-nil
+// selection is the insertion point for a thread with no subscriptions.
+func (read *issueHotInputs) selectDiscussionThread(ctx context.Context, issue, thread string) ([]int, error) {
+	issues := map[string]bool{issue: true}
+	threads := map[string]bool{thread: true}
+	index, _, _ := metadataLogicalField("threadSubscriptions")
+	ordinals := []int{}
+	err := read.source.fields[index].Children(ctx, func(ordinal reflect.Value, record metadataLogicalNode) error {
+		if match, err := issueHotMatches(ctx, record, "CommentID", threads); err != nil || !match {
+			return err
+		}
+		if match, err := issueHotMatches(ctx, record, "IssueID", issues); err != nil || !match {
+			return err
+		}
+		ordinals = append(ordinals, int(ordinal.Int()))
+		return read.appendSelected(ctx, index, []metadataLogicalIndexed{{node: record}})
+	})
+	return ordinals, err
+}
 
 // The legacy scoped callback edits native occurrences. Canonical rows still
 // merge by ID, but that must not collapse duplicate installed occurrences.
 func (s *SQLiteStore) prepareDiscussionThreadPublication(ctx context.Context, tx *sqlTx, workspace string, source *metadataLogicalSource, before, next []domain.ThreadSubscription, issueID string, baseStamp copyStamp, exact bool) (*metadataLogicalPublication, error) {
-	candidate, err := s.discussionThreadPostimage(ctx, source, before, next, issueID, nil)
+	ordinals, _ := ctx.Value(discussionThreadOrdinalsKey{}).([]int)
+	candidate, err := s.discussionThreadPostimage(ctx, source, before, next, issueID, ordinals)
 	if err != nil {
 		return nil, err
 	}

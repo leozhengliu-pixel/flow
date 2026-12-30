@@ -26,6 +26,7 @@ type discussionWriteInputs struct {
 	hasAudience        bool
 	split              map[string]bool // Collections stored as rows.
 	subscriptionThread string
+	ordinals           []int // Native subscription positions for installed-image writes.
 	issueRaw           []byte
 	notificationRows   [][]byte
 	reuseInbox         bool
@@ -55,6 +56,16 @@ func (r *discussionWriteInputs) editsSubscriptions() bool {
 	return r.event == "comment.thread_subscription" || r.event == "comment.deleted"
 }
 
+func (r *discussionWriteInputs) addRecipient(ctx context.Context, recipients map[string]bool) func(string) error {
+	return func(id string) error {
+		if id == "" || recipients[id] {
+			return nil
+		}
+		recipients[id] = true
+		return r.owner.reserve(ctx, 512)
+	}
+}
+
 func (r *discussionWriteInputs) load(ctx context.Context) error {
 	a, data, issueID := r.small, r.data, r.write.IssueID
 	if err := r.checkCollections(ctx); err != nil {
@@ -69,13 +80,7 @@ func (r *discussionWriteInputs) load(ctx context.Context) error {
 		return err
 	}
 	recipients := map[string]bool{}
-	add := func(id string) error {
-		if id == "" || recipients[id] {
-			return nil
-		}
-		recipients[id] = true
-		return r.owner.reserve(ctx, 512)
-	}
+	add := r.addRecipient(ctx, recipients)
 	text, structured := r.write.Text, r.write.BodyData
 	if r.creation != nil {
 		text, structured = r.creation.Body, r.creation.BodyData
@@ -112,15 +117,6 @@ func (r *discussionWriteInputs) load(ctx context.Context) error {
 	// moved before this write took it needs its own lock first.
 	if r.editsSubscriptions() && !reflect.DeepEqual(locked, data.ThreadSubscriptions) {
 		return ErrConcurrentWrite
-	}
-	if r.notifies() && !r.mentionsOnly() {
-		for _, issue := range data.Issues {
-			for _, id := range issue.SubscriberIDs {
-				if err := add(id); err != nil {
-					return err
-				}
-			}
-		}
 	}
 	delete(recipients, data.Viewer.ID)
 	if err := r.loadReferences(ctx, recipients); err != nil {
@@ -289,6 +285,13 @@ func (r *discussionWriteInputs) loadThread(ctx context.Context, text string, add
 	if !r.notifies() {
 		return nil
 	}
+	for _, issue := range data.Issues {
+		for _, id := range issue.SubscriberIDs {
+			if err := add(id); err != nil {
+				return err
+			}
+		}
+	}
 	// Only replies notify thread participants. Root resolutions still
 	// need the thread's mute states for issue subscribers.
 	watchers := r.creation != nil || thread != target
@@ -353,6 +356,11 @@ func (r *discussionWriteInputs) subscriptions(ctx context.Context, thread, lock 
 	r.subscriptionThread = thread
 	if thread == "" {
 		return nil, nil
+	}
+	if r.inputs != nil {
+		ordinals, err := r.inputs.selectDiscussionThread(ctx, issueID, thread)
+		r.ordinals = ordinals
+		return r.inputs.data.ThreadSubscriptions, err
 	}
 	// The workspace's first subscription can be written after the root was
 	// read. A deletion must still find it, or its row stays behind.
@@ -442,6 +450,9 @@ func (r *discussionWriteInputs) loadReferences(ctx context.Context, recipients m
 		for _, label := range issue.Labels {
 			want("labels", label.ID)
 		}
+	}
+	if r.inputs != nil {
+		return r.inputs.installedDiscussionReferences(ctx, data, keys)
 	}
 	data.TeamSettings = map[string]domain.TeamSettings{}
 	data.NotificationPreferences = map[string]domain.NotificationPreferences{}
