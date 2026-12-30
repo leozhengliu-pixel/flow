@@ -279,8 +279,6 @@ dialect	./cmd/server	TestAuthorizationIngressBoundaries
 dialect	./cmd/server	TestAuthorizedApplicationDeliveriesFollowTheirPeople
 dialect	./cmd/server	TestAuthorizedApplicationWebhooksFollowTheirPeople
 dialect	./cmd/server	TestAutomationsPassOverPeopleWithoutAccess
-dialect	./cmd/server	TestBackgroundColdContext
-dialect	./cmd/server	TestBackgroundColdWork
 dialect	./cmd/server	TestBackgroundOutputScope
 dialect	./cmd/server	TestBackgroundRepairBackoff
 dialect	./cmd/server	TestBackgroundRepairDefaultSave
@@ -633,7 +631,6 @@ dialect	./cmd/server	TestDashboardCountsReleaseBeforeOutput
 dialect	./cmd/server	TestDashboardCountsSharedSnapshotMiss
 dialect	./cmd/server	TestDashboardCountsSkipIssueBodiesAndContent
 dialect	./cmd/server	TestDatabaseOutageAfterCommittedStep
-dialect	./cmd/server	TestDefaultColdRouteTable
 dialect	./cmd/server	TestDefaultViewerAuthenticationDifferential
 dialect	./cmd/server	TestDeferredAuditsDifferential
 dialect	./cmd/server	TestDeleteRelationPreservesCurrentParent
@@ -932,7 +929,6 @@ dialect	./cmd/server	TestHistoryAuthorizationOutcomes
 dialect	./cmd/server	TestHistorySummaryBehindPeer
 dialect	./cmd/server	TestHotAuthorizationClosureGolden
 dialect	./cmd/server	TestHotCollectionAuthorization
-dialect	./cmd/server	TestHotEntriesReachNoLegacyView
 dialect	./cmd/server	TestIconUploadDifferential
 dialect	./cmd/server	TestIdlePresenceRetirement
 dialect	./cmd/server	TestIdleStreamEndsWithItsCredential
@@ -2324,7 +2320,6 @@ dialect	./cmd/server	TestStandaloneOpenDocumentSaveWhileThePolicyMoves
 dialect	./cmd/server	TestStandaloneSessionPolicyStatements
 dialect	./cmd/server	TestStartupRepairsCatalogBeforeServingLateWrites
 dialect	./cmd/server	TestStartupRepairsDuringIssueEdits
-dialect	./cmd/server	TestStoreWrapperHotBoundaries
 dialect	./cmd/server	TestStoredDownloadPreflight
 dialect	./cmd/server	TestStoredLinkAttachment
 dialect	./cmd/server	TestStoredLinkConnector
@@ -2766,7 +2761,6 @@ dialect	./cmd/server	TestWriteAdmissionLockWaitIsBounded
 dialect	./cmd/server	TestWriteAdmissionReadsSaturatingWorkBudget
 dialect	./cmd/server	TestWriteAdmissionSessionReadsStayFastUnderMetadataLoad
 dialect	./cmd/server	TestWriteAdmissionUnconfirmedCommit
-dialect	./cmd/server	TestWriteChainHotBoundaries
 dialect	./cmd/server	TestWritePolicyReadStalled
 dialect	./cmd/server	TestWritesMovePolicyEpochOnlyForAccess
 dialect	./cmd/server	TestWritesNamingInlineProjectsAndCycles
@@ -5660,4 +5654,10 @@ mysql-capture	./internal/store	TestWorkspaceAuthorizationEpochScope
 race-alone	./cmd/server	TestIssueDeleteSelectionContentPeak
 race-alone	./cmd/server	TestLargeDocumentFullSaveWithoutCheckpoints
 race-alone	./cmd/server	TestTriageSuggestionListReorderBulkReloadedGolden
+race-nocover	./cmd/server	TestBackgroundColdContext
+race-nocover	./cmd/server	TestBackgroundColdWork
+race-nocover	./cmd/server	TestDefaultColdRouteTable
+race-nocover	./cmd/server	TestHotEntriesReachNoLegacyView
+race-nocover	./cmd/server	TestStoreWrapperHotBoundaries
+race-nocover	./cmd/server	TestWriteChainHotBoundaries
 race-nocover	./internal/store	TestProjectProgressFullIssueWriteReadBudgetLargeWorkspace
