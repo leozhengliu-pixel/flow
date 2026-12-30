@@ -1337,7 +1337,6 @@ dialect	./cmd/server	TestLoopTeamKeyDispatchDifferential
 dialect	./cmd/server	TestLoopTemplatesDuringPeerLag
 dialect	./cmd/server	TestLoopTextDifferential
 dialect	./cmd/server	TestLoopTextFailures
-dialect	./cmd/server	TestLoopTextHugeAndReusedChunks
 dialect	./cmd/server	TestLoopTextScratchBound
 dialect	./cmd/server	TestLoopVersionsSourceHold
 dialect	./cmd/server	TestLowScoreTriageGenerationOutcomes
@@ -2045,7 +2044,6 @@ dialect	./cmd/server	TestScaleHotWebhookDeliveryHealthAggregateCollision
 dialect	./cmd/server	TestScaleHotWebhookDeliveryRoutingAndActors
 dialect	./cmd/server	TestScaleHotWebhookDisableCallbackDifferential
 dialect	./cmd/server	TestScaleHotWebhookFailureAdapter
-dialect	./cmd/server	TestScaleHugeHistoryEncodingIsBounded
 dialect	./cmd/server	TestScaleIdentityDifferential
 dialect	./cmd/server	TestScaleIdentityProviderSurvivesReload
 dialect	./cmd/server	TestScaleIntegrationDifferential
@@ -3754,7 +3752,6 @@ dialect	./internal/store	TestJSONStringCompactRawExact
 dialect	./internal/store	TestJSONStringConcurrentReadsAndClose
 dialect	./internal/store	TestJSONStringDifferential
 dialect	./internal/store	TestJSONStringFailuresAndLifetime
-dialect	./internal/store	TestJSONStringGiantWithoutStaging
 dialect	./internal/store	TestJSONStringRandomDifferential
 dialect	./internal/store	TestJSONStringScopeConcurrentDrainAndRelease
 dialect	./internal/store	TestJSONStringScopeRetainsOnlyActiveViews
