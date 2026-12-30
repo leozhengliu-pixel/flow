@@ -90,6 +90,10 @@ func checkCommentDeletionReads(t *testing.T, admitted bool) {
 			id := fmt.Sprintf("person-%04d", i)
 			data.Users = append(data.Users, domain.User{ID: id, Name: id, DisplayName: id, Email: id + "@example.test", Active: true})
 			data.NotificationPreferences[id] = defaultNotificationPreferences(id)
+			// Settings filled in by a load carry the time of that load.
+			settings := defaultUserSettings(id)
+			settings.UpdatedAt = f.at
+			data.UserSettings[id] = settings
 			data.PushSubscriptions = append(data.PushSubscriptions, domain.PushSubscription{ID: "push-" + id, UserID: id, Enabled: true})
 			for j := range 4 {
 				root := fmt.Sprintf("other-%d", j)
