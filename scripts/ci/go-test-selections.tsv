@@ -3772,6 +3772,7 @@ dialect	./internal/store	TestJoinedViewerRoleChange
 dialect	./internal/store	TestJournalBarrierEventIdentity
 dialect	./internal/store	TestJournalBarrierMapping
 dialect	./internal/store	TestJournalBarrierRefusals
+dialect	./internal/store	TestJournalFixtureOwnerIsolation
 dialect	./internal/store	TestJournalFlushDifferential
 dialect	./internal/store	TestJournalFlushStatements
 dialect	./internal/store	TestJournalProjectProofBounds
