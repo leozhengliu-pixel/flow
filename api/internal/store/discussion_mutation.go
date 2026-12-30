@@ -12,7 +12,21 @@ import (
 )
 
 type discussionMutationKey struct{}
-type discussionMutation struct{ CommentID string }
+type discussionMutation struct {
+	CommentID string
+	Edit      *DiscussionWrite
+}
+
+// WithIssueCommentEdit declares the replacement body and notification scope
+// of an ordinary edit. It grants no authority to use the session writer.
+func WithIssueCommentEdit(ctx context.Context, edit DiscussionWrite) context.Context {
+	mutation, ok := ctx.Value(discussionMutationKey{}).(discussionMutation)
+	if !ok || mutation.CommentID == "" {
+		return ctx
+	}
+	mutation.Edit = &edit
+	return context.WithValue(ctx, discussionMutationKey{}, mutation)
+}
 
 type issueAncestorInputsKey struct{}
 
@@ -57,7 +71,7 @@ func WithIssueDiscussionMutation(ctx context.Context, issueID, commentID string)
 	if commentID == "" {
 		commentID = CommentCreationKey(ctx)
 	}
-	return context.WithValue(WithIssueRecordMutations(ctx, issueID), discussionMutationKey{}, discussionMutation{commentID})
+	return context.WithValue(WithIssueRecordMutations(ctx, issueID), discussionMutationKey{}, discussionMutation{CommentID: commentID})
 }
 
 // IsIssueDiscussionMutation lets the scoped writer omit unrelated, high-volume

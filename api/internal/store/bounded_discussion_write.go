@@ -330,6 +330,11 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			write:                    &DiscussionWrite{IssueID: ids[0], CommentID: discussion.CommentID},
 			event:                    eventType,
 		}
+		if edit := discussion.Edit; eventType == "comment.updated" && edit != nil {
+			thread.write.Text, thread.write.BodyData = edit.Text, edit.BodyData
+			thread.write.MentionsOnly, thread.write.BuildSummary = edit.MentionsOnly, edit.BuildSummary
+			thread.plainEdit = edit.PlainEdit
+		}
 		if eventType == "comment.deleted" {
 			if actor, ok := actorFromContext(ctx); ok {
 				if err := thread.small.loadActorRole(ctx, &data, actor); err != nil {
@@ -430,7 +435,9 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			stored[id] = record.raw
 		}
 		traceLoadMark(ctx, "issue")
-		scoped := !thread.notifies()
+		// Generic callbacks without an edit declaration can still merge
+		// arbitrary inbox rows. REST edits and resolutions have known inputs.
+		scoped := !thread.notifies() || thread.mentionsOnly() || eventType == "comment.resolved" || eventType == "comment.unresolved"
 		var audience map[string]bool
 		if scoped {
 			if err := source.Retain(); err != nil {
@@ -442,6 +449,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			if err := thread.loadThread(ctx, thread.write.Text, thread.addRecipient(ctx, audience)); err != nil {
 				return err
 			}
+			delete(audience, data.Viewer.ID)
 			if thread.ordinals != nil {
 				ctx = context.WithValue(ctx, discussionThreadOrdinalsKey{}, thread.ordinals)
 			}

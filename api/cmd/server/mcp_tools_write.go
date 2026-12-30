@@ -1343,6 +1343,10 @@ func (s *server) mutateAnyComment(ctx context.Context, actor mcpActor, data doma
 	if err != nil {
 		return nil, err
 	}
+	if eventType == "comment.updated" {
+		// This callback replaces text without creating a notification.
+		ctx = store.WithIssueCommentEdit(ctx, store.DiscussionWrite{PlainEdit: true})
+	}
 	if operation == "delete" && s.store.BoundedMetadataEnabled() && store.IsIssueDiscussionMutation(ctx) &&
 		!write.allows(s, &data, aggregateID, comment, operation) {
 		return nil, mcpForbidden()

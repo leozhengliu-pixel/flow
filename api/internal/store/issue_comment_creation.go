@@ -164,6 +164,23 @@ func commentCreationIssueUsers(issue domain.Issue) []string {
 	return users
 }
 
+func (read *issueHotInputs) discussionMentions(ctx context.Context, body string, add func(string) error) error {
+	if lower := strings.ToLower(body); strings.Contains(lower, "@") {
+		index, _, _ := metadataLogicalField("users")
+		return read.source.fields[index].Children(ctx, func(_ reflect.Value, user metadataLogicalNode) error {
+			_, err := read.withHeader(ctx, user, []string{"ID", "Email", "Name", "DisplayName"}, func(value reflect.Value) (bool, error) {
+				person := value.Interface().(domain.User)
+				if domain.UserMatchesTextMention(lower, person) {
+					return true, add(person.ID)
+				}
+				return false, nil
+			})
+			return err
+		})
+	}
+	return nil
+}
+
 func (s *SQLiteStore) loadCommentCreationInputs(ctx context.Context, tx *sqlTx, read *issueHotInputs, data *domain.Bootstrap, workspace, issueID string, input *domain.CommentCreateInput) (map[string]bool, error) {
 	if root := commentCreationRoot(data, issueID, input); root != "" {
 		subscriptions, inline, err := s.commentCreationSubscriptions(ctx, tx, read, workspace, issueID, root)
@@ -194,21 +211,8 @@ func (s *SQLiteStore) loadCommentCreationInputs(ctx context.Context, tx *sqlTx, 
 	if err := commentCreationRecipients(data, issueID, input, add); err != nil {
 		return nil, err
 	}
-	if lower := strings.ToLower(input.Body); strings.Contains(lower, "@") {
-		index, _, _ := metadataLogicalField("users")
-		err := read.source.fields[index].Children(ctx, func(_ reflect.Value, user metadataLogicalNode) error {
-			_, err := read.withHeader(ctx, user, []string{"ID", "Email", "Name", "DisplayName"}, func(value reflect.Value) (bool, error) {
-				person := value.Interface().(domain.User)
-				if domain.UserMatchesTextMention(lower, person) {
-					return true, add(person.ID)
-				}
-				return false, nil
-			})
-			return err
-		})
-		if err != nil {
-			return nil, err
-		}
+	if err := read.discussionMentions(ctx, input.Body, add); err != nil {
+		return nil, err
 	}
 	if err := read.selectMap(ctx, "notificationPreferences", recipients, "UserID", "Inbox", "Email", "Desktop", "Chat",
 		"EmailFormat", "ImmediateUrgent", "DelayLowPriority"); err != nil {

@@ -221,13 +221,7 @@ func (s *SQLiteStore) loadIssueDiscussionInputs(ctx context.Context, workspace s
 			return nil, err
 		}
 	}
-	if err := read.selectMap(ctx, "notificationPreferences", recipients,
-		"UserID", "Inbox", "Email", "Desktop", "Chat", "EmailFormat", "ImmediateUrgent", "DelayLowPriority"); err != nil {
-		return nil, err
-	}
-	if err := read.selectSlice(ctx, "pushSubscriptions", func(record metadataLogicalNode) (bool, error) {
-		return issueHotMatches(ctx, record, "UserID", recipients)
-	}, "UserID", "Enabled"); err != nil {
+	if err := read.discussionPreferences(ctx, recipients); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -253,6 +247,18 @@ func (read *issueHotInputs) installedDiscussionReferences(ctx context.Context, d
 	}
 	data.Users, data.Teams, data.States = read.data.Users, read.data.Teams, read.data.States
 	data.Labels, data.Projects = read.data.Labels, read.data.Projects
+	if teams := keys["teamSettings"]; len(teams) != 0 {
+		if err := read.selectMap(ctx, "teamSettings", teams, "ResolvedSummaries", "Timezone"); err != nil {
+			return err
+		}
+		data.TeamSettings = read.data.TeamSettings
+	}
+	if recipients := keys["notificationPreferences"]; len(recipients) != 0 {
+		if err := read.discussionPreferences(ctx, recipients); err != nil {
+			return err
+		}
+		data.NotificationPreferences, data.PushSubscriptions = read.data.NotificationPreferences, read.data.PushSubscriptions
+	}
 	return nil
 }
 
@@ -273,6 +279,19 @@ func (read *issueHotInputs) selectDiscussionReferences(ctx context.Context, team
 		if err := read.selectSliceByID(ctx, selection.field, selection.keys, selection.names...); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (read *issueHotInputs) discussionPreferences(ctx context.Context, recipients map[string]bool) error {
+	if err := read.selectMap(ctx, "notificationPreferences", recipients,
+		"UserID", "Inbox", "Email", "Desktop", "Chat", "EmailFormat", "ImmediateUrgent", "DelayLowPriority"); err != nil {
+		return err
+	}
+	if err := read.selectSlice(ctx, "pushSubscriptions", func(record metadataLogicalNode) (bool, error) {
+		return issueHotMatches(ctx, record, "UserID", recipients)
+	}, "UserID", "Enabled"); err != nil {
+		return err
 	}
 	return nil
 }

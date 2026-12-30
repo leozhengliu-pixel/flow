@@ -184,6 +184,9 @@ func (r *discussionWriteInputs) checkCollections(ctx context.Context) error {
 
 // mentioned adds the people a text @mentions by email or name.
 func (r *discussionWriteInputs) mentioned(ctx context.Context, text string, add func(string) error) error {
+	if r.inputs != nil {
+		return r.inputs.discussionMentions(ctx, text, add)
+	}
 	lower := strings.ToLower(text)
 	if !strings.Contains(lower, "@") {
 		return nil
@@ -255,8 +258,8 @@ func (r *discussionWriteInputs) loadThread(ctx context.Context, text string, add
 		return nil
 	}
 	if r.mentionsOnly() {
-		// Summary-only updates keep the stored body. For a replacement,
-		// check the locked author before looking up any new mentions.
+		// Summary-only updates keep the stored body. The session writer
+		// checks authorship here too. Ordinary routes use their callback.
 		for _, comment := range comments[issueID] {
 			if comment.ID != target {
 				continue
@@ -264,7 +267,7 @@ func (r *discussionWriteInputs) loadThread(ctx context.Context, text string, add
 			body, structured := strings.TrimSpace(text), r.write.BodyData
 			if body == "" {
 				body, structured = comment.Body, comment.BodyData
-			} else if comment.User.ID != data.Viewer.ID {
+			} else if r.inputs == nil && comment.User.ID != data.Viewer.ID {
 				return ErrAuthForbidden
 			}
 			if err := r.mentioned(ctx, body, add); err != nil {
@@ -452,6 +455,9 @@ func (r *discussionWriteInputs) loadReferences(ctx context.Context, recipients m
 		}
 	}
 	if r.inputs != nil {
+		for _, notification := range data.Notifications {
+			want("users", notification.Actor.ID)
+		}
 		return r.inputs.installedDiscussionReferences(ctx, data, keys)
 	}
 	data.TeamSettings = map[string]domain.TeamSettings{}

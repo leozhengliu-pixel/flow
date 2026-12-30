@@ -6,9 +6,8 @@ import (
 	"flow/api/internal/domain"
 )
 
-// The issue writer already owns every native subscription occurrence for one
-// issue. Its ordinal publisher handles scopes that cannot be represented by
-// short unique point keys, without declaring that subset a complete field.
+// The ordinal publisher can apply the selected occurrences for a thread
+// or an issue when the point keys do not fit the record scope.
 func discussionNeedsOrdinalScope(before, next domain.Bootstrap, issueID string, scope MetadataRecordScope, cause error) bool {
 	if issueID == "" || len(scope.Read) != 0 || len(scope.Fields) != 0 {
 		return false
