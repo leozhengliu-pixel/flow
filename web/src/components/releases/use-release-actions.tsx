@@ -1,3 +1,4 @@
+import { currentWriteSession } from '@/lib/api-client'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useState, type ReactNode } from 'react'
 import { toast } from '@/lib/toast'
@@ -26,10 +27,12 @@ export function useReleaseActions({ data, onReload, onNavigate, afterDelete }: {
   const [dialog, setDialog] = useState<{ kind: 'edit' | 'issues' | 'document' | 'link'; release: Release; pipeline: ReleasePipeline }>()
   const close = () => setDialog(undefined)
   const saveResources = async (release: Release, next: ReleaseResource[]) => {
+    const session = currentWriteSession()
     try {
       await updateRelease(release.id, { resources: next }, data.workspace.urlKey)
+      if (session.aborted) return
       refreshAfterConfirmedWrite(onReload)
-    } catch (error) { toast.error(error instanceof Error ? error.message : t('Could not save release')) }
+    } catch (error) { if (!session.aborted) toast.error(error instanceof Error ? error.message : t('Could not save release')) }
   }
   const actionsFor = (pipeline: ReleasePipeline, release: Release): ReleaseMenuActions => ({
     onEdit: () => setDialog({ kind: 'edit', release, pipeline }),

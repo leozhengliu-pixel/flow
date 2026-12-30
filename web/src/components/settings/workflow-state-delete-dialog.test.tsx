@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { clearSessionCaches } from '@/lib/session-cache-registry'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { TeamWorkflowSettings } from './team-workflow-settings'
@@ -260,6 +261,30 @@ describe('first workflow reorder', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Delete status' })).toBeEnabled())
     fireEvent.click(screen.getByRole('button', { name: 'Delete status' }))
     expect(deleteWorkflowState).toHaveBeenCalledWith('team-1', saved[2].id, saved[1].id)
+  })
+
+  it('ends a queued reorder without starting new status reads after sign-out', async () => {
+    const first = pendingStates()
+    vi.mocked(reorderWorkflowStates).mockReturnValueOnce(first.promise)
+    await moveUp()
+    moveDown()
+    cleanup()
+    clearSessionCaches()
+    await act(async () => first.resolve(copied(order)))
+    expect(reorderWorkflowStates).toHaveBeenCalledOnce()
+    expect.soft(fetchWorkflowStates).toHaveBeenCalledOnce()
+    expect(listIssueRecordGroups).toHaveBeenCalledOnce()
+  })
+
+  it('stops queued status moves after sign-out', async () => {
+    const first = pendingStates()
+    vi.mocked(reorderWorkflowStates).mockReturnValueOnce(first.promise).mockResolvedValueOnce(copied(shared))
+    await moveUp()
+    moveDown()
+    expect(reorderWorkflowStates).toHaveBeenCalledOnce()
+    clearSessionCaches()
+    await act(async () => first.resolve(copied(order)))
+    expect(reorderWorkflowStates).toHaveBeenCalledOnce()
   })
 
   it('posts both moves to the original workspace across navigation', async () => {

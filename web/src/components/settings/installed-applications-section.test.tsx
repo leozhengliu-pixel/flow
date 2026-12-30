@@ -1,3 +1,4 @@
+import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
@@ -115,6 +116,36 @@ describe('InstalledApplicationsPage', () => {
 })
 
 describe('InstalledApplicationPage', () => {
+  it.each(['sign-out', 'first grant', 'last grant', 'confirmation'])('checks application revocations across a change at %s', async change => {
+    const original = location.href
+    history.replaceState(null, '', '/workspace/settings')
+    const switchWorkspace = () => history.replaceState(null, '', '/other/inbox')
+    const onReload = vi.fn().mockResolvedValue(undefined)
+    const user = userEvent.setup()
+    dialogs.confirmAction.mockImplementationOnce(async () => {
+      if (change === 'confirmation') switchWorkspace()
+      return true
+    })
+    api.fetchAuthorizedApplications.mockResolvedValue([{
+      clientId: authorization.clientId, name: authorization.clientName,
+      authorizations: [authorization, { ...authorization, id: 'auth-2' }],
+    }])
+    api.revokeOAuthAuthorization.mockImplementation(async () => {
+      if (change === 'sign-out') clearSessionCaches(viewer.id)
+      else if (api.revokeOAuthAuthorization.mock.calls.length === (change === 'last grant' ? 2 : 1)) switchWorkspace()
+    })
+    renderAt(<InstalledApplicationPage data={data} clientId={authorization.clientId} onReload={onReload}/>)
+    await user.click(await screen.findByRole('button', { name: 'Open menu' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Revoke access' }))
+    history.replaceState(null, '', original)
+    const count = change === 'confirmation' ? 0 : change === 'sign-out' ? 1 : 2
+    expect(api.revokeOAuthAuthorization).toHaveBeenCalledTimes(count)
+    expect(toasts.toast.success).toHaveBeenCalledTimes(count === 2 ? 1 : 0)
+    expect(api.revokeOAuthAuthorization.mock.calls).toEqual([[authorization.id, 'workspace'], ['auth-2', 'workspace']].slice(0, count))
+    expect(onReload).not.toHaveBeenCalled()
+    expect(toasts.toast.error).not.toHaveBeenCalled()
+  })
+
   it('shows the permissions and members, and revokes every token after confirmation', async () => {
     const user = userEvent.setup()
     dialogs.confirmAction.mockResolvedValue(true)
@@ -127,7 +158,7 @@ describe('InstalledApplicationPage', () => {
     await user.click(screen.getByRole('button', { name: 'Open menu' }))
     await user.click(await screen.findByRole('menuitem', { name: 'Revoke access' }))
     expect(dialogs.confirmAction).toHaveBeenCalledWith('Revoke access for "Deploy bot"?', expect.objectContaining({ description: 'This will revoke all existing tokens for "Deploy bot". You cannot undo this action.', confirmLabel: 'Revoke', danger: true }))
-    await waitFor(() => expect(api.revokeOAuthAuthorization).toHaveBeenCalledWith('auth-1'))
+    await waitFor(() => expect(api.revokeOAuthAuthorization).toHaveBeenCalledWith('auth-1', 'workspace'))
     expect(toasts.toast.success).toHaveBeenCalledWith('Tokens revoked', { description: 'The tokens for "Deploy bot" have been revoked.' })
     expect(onReload).toHaveBeenCalled()
   })

@@ -4,7 +4,7 @@ import * as Popover from "@radix-ui/react-popover";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { usePropertyCommand } from "@/components/property/use-property-command";
 import { useOptionalTranslate } from "@/i18n/i18n";
-import { ApiError, jsonRequest, request } from "@/lib/api-client";
+import { ApiError, captureWriteScope, jsonRequest, request } from "@/lib/api-client";
 import { toast } from "@/lib/toast";
 import { refreshAfterConfirmedWrite } from "@/lib/confirmed-write";
 import { authorizeConnector, connectConnector, removeConnectorPolicy } from "./connector-api";
@@ -270,6 +270,7 @@ export function ConnectorDialog({
     urlInput.current?.select();
   }, [advanced]);
   const save = async () => {
+    const isCurrent = captureWriteScope();
     const target = url.trim();
     if (!savedID && !validConnectorURL(target)) {
       setError(t("Please enter a valid URL starting with http:// or https://."));
@@ -288,6 +289,7 @@ export function ConnectorDialog({
         if (!withHeaders && registration.current.sentHeaders) await saveHeaders(registration.current.id).catch(error => {
           if (!(error instanceof ApiError && error.status === 404)) throw error;
         });
+        if (!isCurrent()) return;
         registration.current = null;
       }
       const fresh = !registration.current;
@@ -312,6 +314,7 @@ export function ConnectorDialog({
               (error.status === 503 && error.message === "Connector credential encryption is not configured"))) registration.current = null;
             throw error;
           });
+      if (!isCurrent()) return;
       setSavedID(policy.id);
       // Older servers save headers only through the separate endpoint.
       if (attempt.sentHeaders && policy.headersSaved !== true) await saveHeaders(policy.id);
@@ -322,14 +325,16 @@ export function ConnectorDialog({
         );
         if (result?.saved !== true) throw new Error(t("Could not save connector headers"));
       }
+      if (!isCurrent()) return;
       if (connect) {
         // Personal connectors are checked right away: a server that needs
         // sign-in starts authorization, one that cannot be reached is not kept.
         const pending = toast.loading(t("Connecting to MCP server…"));
         const result = await connectConnector(policy.id).finally(() => toast.dismiss(pending));
+        if (!isCurrent()) return;
         if (result.authorizationRequired) {
           refreshAfterConfirmedWrite(onSaved);
-          await authorizeConnector(policy.id);
+          await authorizeConnector(policy.id, isCurrent);
           return;
         }
         if (!result.connected) {

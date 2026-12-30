@@ -3,7 +3,7 @@ import { SettingsTeamScope, useSettingsText } from "./use-settings-text";
 import { accessReadWindow } from '@/lib/inbox-unread'
 import { useBlurDraft, useBlurText } from "@/hooks/use-blur-text";
 import { firstById } from '@/lib/first-by-id';
-import { abortableDelay } from '@/lib/api-client'
+import { abortableDelay, captureWriteScope, currentWriteSession } from '@/lib/api-client'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { readRefused, retryRead } from "@/lib/read-retry";
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
@@ -1186,8 +1186,10 @@ function EmailIntakeSettings({
   };
   const toggle = (value: boolean) =>
     void run(async () => {
+      const isCurrent = captureWriteScope();
       if (address && (address.system || !value)) await updateEmailIntakeAddress(team.id, address.id, { enabled: value });
       else if (value) await createEmailIntakeAddress(team.id, { type: "team" });
+      if (!isCurrent()) return;
       if (settings.issueEmailEnabled !== value) await save({ issueEmailEnabled: value });
     });
   const reset = async () => {
@@ -1562,7 +1564,9 @@ function WorkflowSettings({
       states.find((item) => item.type === "completed")?.id ?? "",
     );
   const savePR = async (key: string, value: string) => {
+    const isCurrent = captureWriteScope();
     await save({ prAutomations: { ...settings.prAutomations, [key]: value } });
+    if (!isCurrent()) return;
     const existing = data.gitAutomationStates.find(
       (item) =>
         item.teamId === team.id &&
@@ -2838,17 +2842,21 @@ function StatusesSettings({
   const reorder = async (next: WorkflowState[]) => {
     setStates(next);
     if (pending.current.push(next) > 1) return;
+    const session = currentWriteSession();
     let confirmed = states;
     for (const move of pending.current) {
+      if (session.aborted) break;
       try {
         const ids = move.map(item => item.teamId ? item.id : confirmed.find(state => state.id === `${team.id}_${item.id}`)?.id ?? item.id);
         confirmed = await reorderWorkflowStates(team.id, ids, data.workspace.urlKey);
       } catch (error) {
+        if (session.aborted) break;
         toast.error(t(message(error)));
         if (error instanceof ApiError && error.status === 409) break;
       }
     }
     pending.current = [];
+    if (session.aborted) return;
     lastReorder.current++;
     setStates(confirmed);
     setCounts(current => Object.fromEntries(confirmed.map(({ id }) => [id, current[id] ?? (id.startsWith(`${team.id}_`) ? current[id.slice(team.id.length + 1)] : 0)])));

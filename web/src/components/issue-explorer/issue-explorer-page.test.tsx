@@ -1,3 +1,4 @@
+import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { createIssueChoices, IssueChoices } from '@/lib/issue-label-choices'
 import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints'
 import { MemoryRouter } from 'react-router-dom'
@@ -381,6 +382,31 @@ describe('complete issue grouping', () => {
     fireEvent.click(screen.getByLabelText('Change status. Current status is Implementing'))
     expect(await screen.findByRole('option', { name: /Implementing/ })).toBeVisible()
     expect(requests).not.toHaveBeenCalled()
+  })
+
+  it.each(['workspace', 'assigned'])('stops queued priority changes after sign-out in the %s list', async scope => {
+    const list = vi.spyOn(issueList, 'MyIssuesList')
+    onTestFinished(() => { list.mockRestore() })
+    const item = makeIssue({ assignee: viewer, priority: 2 })
+    const data = makeBootstrap({ issues: [item], teamSettings: {}, issueSlas: [], slaRules: [] })
+    let finish!: () => void
+    const onUpdateIssue = vi.fn().mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ ...item, priority: 1 })
+    })).mockResolvedValue({ ...item, priority: 3 })
+    const view = render(scope === 'workspace' ? page(data, { onUpdateIssue }) :
+      <MemoryRouter><I18nProvider><TooltipProvider><MyIssuesPage data={data} onOpenIssue={vi.fn()} onDeleteIssues={vi.fn()}
+        onUpdateIssue={onUpdateIssue} onUpdateIssues={vi.fn()}/></TooltipProvider></I18nProvider></MemoryRouter>)
+    const change = (priority: string) => {
+      const props = list.mock.lastCall![0]
+      props.onPropertyChange!(props.groups.flatMap(group => group.issues)[0], 'priority', priority)
+    }
+    await act(async () => change('1'))
+    await act(async () => change('3'))
+    expect(onUpdateIssue).toHaveBeenCalledExactlyOnceWith(item.id, { priority: 1 })
+    view.unmount()
+    clearSessionCaches(viewer.id)
+    await act(async () => finish())
+    expect(onUpdateIssue).toHaveBeenCalledOnce()
   })
 
   it.each(['before', 'after'])('drops a restored override when a newer row arrives %s the second failure', async timing => {

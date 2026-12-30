@@ -1364,7 +1364,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	if !s.authorizeResourceRoute(w, r, key, user.ID, documentPoint || !checkedPoint && documentPointRead(r)) {
 		return false
 	}
-	if streamRead || snapshot && (projectPointReadFor(r) != nil || r.URL.Path == "/api/sync/manifest" ||
+	if streamRead || snapshot && (projectPointReadFor(r) != nil || r.URL.Path == "/api/sync/manifest" || r.URL.Path == "/api/sync/records" ||
 		r.URL.Path == "/api/resource-windows/members" || r.URL.Path == "/api/notifications" || s.notificationStateReadRequest(r) || draftRecordReadRequest(r)) {
 		return s.endRealtimeSessionRead(w, r, data, streamAccess)
 	}

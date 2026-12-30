@@ -1,3 +1,4 @@
+import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router-dom'
@@ -93,6 +94,25 @@ describe('skills list', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(api.deleteAgentSkill).toHaveBeenCalledWith('skill-1'))
     expect(onReload).toHaveBeenCalled()
+  })
+
+  it.each(['sign-out', 'workspace switch'])('keeps the personal skill after a %s', async change => {
+    const original = location.href
+    api.updateStructuredTeamSettings.mockImplementationOnce(async () => {
+      if (change === 'sign-out') clearSessionCaches()
+      else history.replaceState(null, '', '/other/inbox')
+      return {}
+    })
+    renderList(skills.slice(0, 1))
+    await userEvent.click(screen.getByRole('button', { name: 'Open menu' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Move to team' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: new RegExp(data([]).teams[0].name) }))
+    history.replaceState(null, '', original)
+    expect(api.updateStructuredTeamSettings).toHaveBeenCalledOnce()
+    expect(api.deleteAgentSkill).not.toHaveBeenCalled()
+    expect(toast.success).not.toHaveBeenCalled()
+    if (change === 'sign-out') expect(toast.error).not.toHaveBeenCalled()
+    else expect(toast.error).toHaveBeenCalledWith('Team skill created. Your personal skill was kept.')
   })
 
   it('moves a skill to a team from the row menu: a team skill with the same text, then the personal copy goes', async () => {

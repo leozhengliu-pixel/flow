@@ -171,6 +171,7 @@ export function LoopEditor({
   useEffect(() => {
     if (!legacyDraft || migrating.current) return;
     migrating.current = true;
+    const session = currentWriteSession();
     const values = (legacyDraft.metadata ?? {}) as Partial<Loop>;
     const level = values.level === "team" && loopTeamId(values as Loop) ? "team" : "workspace";
     void createLoop({
@@ -180,6 +181,7 @@ export function LoopEditor({
       status: "draft",
     }, data.workspace.urlKey)
       .then(async (created) => {
+        if (session.aborted) return;
         await deleteDraft(legacyDraft.id, data.workspace.urlKey).catch(() => undefined);
         window.history.replaceState(window.history.state, "", `${newLoopPath(data.workspace.urlKey, teamKey)}?draftId=${encodeURIComponent(created.id)}`);
         setId(created.id);

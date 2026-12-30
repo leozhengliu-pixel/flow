@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -11,7 +12,45 @@ const round = ms => Math.round(ms)
 export const p95 = values => values.length ? values.toSorted((a, b) => a - b)[Math.ceil(.95 * values.length) - 1] : null
 export const p50 = values => values.length ? values.toSorted((a, b) => a - b)[Math.ceil(.5 * values.length) - 1] : null
 
-export function watch(context, origin, injected) {
+export async function watchRefresh(context, origin, report) {
+  const tabs = new Set()
+  report.documents = []
+  report.trace = []
+  const monitor = watch(context, origin, undefined, (request, item, url) => {
+    if (item.path === '/api/sync/records') {
+      item.surface = url.searchParams.get('surface')
+      item.cursor = url.searchParams.has('cursor')
+    } else if (item.type === 'document' || item.type === 'fetch' && request.serviceWorker() && !item.path.startsWith('/assets/')) {
+      item.navigation = request.isNavigationRequest()
+      item.worker = Boolean(request.serviceWorker())
+      item.redirect = Boolean(request.redirectedFrom())
+    } else return
+    item.step = report.edits.at(-1)?.step ?? 'startup'
+    report.trace.push(item)
+  })
+  // A popup can start its navigation before the page event. Bind each new
+  // document to its page before the screen observers start.
+  await context.exposeBinding('recordRefreshDocument', ({ page, frame }, data) => {
+    if (frame !== page.mainFrame()) return
+    tabs.add(page)
+    report.documents.push({ at: Date.now(), tab: [...tabs].indexOf(page) + 1, ...data })
+  })
+  await context.addInitScript(origin => {
+    if (window !== top || location.origin !== origin) return
+    void window.recordRefreshDocument({
+      path: location.pathname, type: performance.getEntriesByType('navigation')[0]?.type,
+      assetRecovery: Boolean(sessionStorage.getItem('flow:stale-chunk-reload-at')),
+    })
+  }, origin)
+  monitor.checkDocuments = () => {
+    assert.equal(tabs.size, 2, 'one document per tab')
+    assert.equal(report.documents.length, 2, 'one document per tab')
+    assert.ok(report.documents.every(doc => doc.type !== 'reload'), 'one document per tab')
+  }
+  return monitor
+}
+
+export function watch(context, origin, injected, onRequest) {
   const requests = [], errors = []
   const monitor = { requests, errors, signingIn: false }
   const pending = new Map()
@@ -72,6 +111,7 @@ export function watch(context, origin, injected) {
     }
     const item = { at: Date.now(), tab, ordinal, method: request.method(), path: url.pathname, type: request.resourceType(),
       ...(monitor.signingIn && anonymousPaths.has(url.pathname) && { anonymous: true }) }
+    onRequest?.(request, item, url)
     requests.push(item)
     pending.set(request, item)
   })
@@ -80,6 +120,7 @@ export function watch(context, origin, injected) {
     if (!item) return
     item.firstByteMs = Date.now() - item.at
     item.status = response.status()
+    if (item.status === 503) item.retryAfter = response.headers()['retry-after']
     if (injected?.get(response.request()) === item.status) item.injected = true
     item.live = item.path === livePath && item.status === 200
     item.requestId = response.headers()['x-request-id']

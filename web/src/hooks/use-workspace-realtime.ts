@@ -68,6 +68,8 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   const legacyBaseline = localWorkspaceId ? undefined : baselineCursor
   const issueView = !syncV2 && !resourceWindow && baselineCursor !== undefined
   const baselineRef = useLatestRef(baselineCursor)
+  const listBaseline = useRef<{ viewerId: string; workspaceKey: string; workspaceId: string; cursor: string }>(undefined)
+  const paged = useLatestRef(snapshot?.issueCollectionPaged)
   const committedRef = useLatestRef(issueView ? committedCursor : undefined)
   const workspaceId = snapshot?.workspace.id ?? localWorkspaceId
   const surface = syncV2 ? queryWindowStreamSurface(snapshot?.sync?.surface) : undefined
@@ -106,11 +108,25 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
     return () => { outboxRef.current = undefined; outbox.close() }
   }, [workspaceKey, viewerId, localWorkspaceId, journalRef, errorRef, pendingRef])
 
+  // A newly confirmed list snapshot can advance without restarting the stream.
+  useEffect(() => {
+    if (!issueView) return
+    listBaseline.current = viewerId && workspaceKey && workspaceId && workspaceId === localWorkspaceId && baselineCursor
+      ? { viewerId, workspaceKey, workspaceId, cursor: baselineCursor } : undefined
+  }, [issueView, viewerId, workspaceKey, workspaceId, localWorkspaceId, baselineCursor])
+
   // Presence starts empty and the previous subscription's cleanup empties it again, so there is nothing to
   // reset here before subscribing.
   useEffect(() => {
+    const previous = listBaseline.current
+    if (!issueView) listBaseline.current = undefined
     if (!workspaceKey) return
     const scope = viewerId && localWorkspaceId ? { viewerId, workspaceKey, workspaceId: localWorkspaceId } : undefined
+    // The destination can already have rows when its paged bootstrap replaces the local list.
+    // Replay from the snapshot those rows opened on, including edits during the bootstrap.
+    const resume = !syncV2 && !resourceWindow && !issueView && paged.current && previous &&
+      previous.viewerId === viewerId && previous.workspaceKey === workspaceKey &&
+      previous.workspaceId === workspaceId && workspaceId === localWorkspaceId ? previous.cursor : undefined
     const outbox = outboxRef.current
     let disposed = false
     let timer: number | undefined
@@ -303,7 +319,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
         if (cursor) params.set('since', cursor)
         return `/api/realtime/events?${params.toString()}`
       },
-      cursor: () => syncV2 ? syncCursor : scope ? committedRef.current?.() ?? baselineRef.current : legacyBaseline,
+      cursor: () => syncV2 ? syncCursor : scope ? committedRef.current?.() ?? baselineRef.current ?? resume : legacyBaseline,
       onAppliedCursor: checkpoint,
       onStatus: connected => { if (!disposed) { setConnected(connected); if (!connected) updateRoster([]) } },
       onMessage,
@@ -316,7 +332,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       setConnected(false)
       updateRoster([])
     }
-  }, [workspaceKey, workspaceId, viewerId, syncRef, journalRef, detailRef, serverBadgeRef, ownerRef, baselineRef, committedRef, cursorSchema, surface, authzEpoch, windowClient, syncV2, syncCursor, legacyBaseline, resourceWindow, issueView, localWorkspaceId])
+  }, [workspaceKey, workspaceId, viewerId, syncRef, journalRef, detailRef, serverBadgeRef, ownerRef, baselineRef, committedRef, paged, cursorSchema, surface, authzEpoch, windowClient, syncV2, syncCursor, legacyBaseline, resourceWindow, issueView, localWorkspaceId])
 
   // A title can change the path without the viewer leaving the issue.
   const page = issueId ? undefined : route

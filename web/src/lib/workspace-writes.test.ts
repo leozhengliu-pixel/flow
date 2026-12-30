@@ -1,7 +1,8 @@
+import { clearSessionCaches } from './session-cache-registry'
 import apiSource from './api.ts?raw'
 import { request } from './api-client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { authorizeIntegration, batchUpdateIssues, createReleaseNote, toggleIssueReaction, updateIssue, updateIssueRecord, updateRelease, updateReleaseNote } from './api'
+import { authorizeIntegration, batchUpdateIssues, createReleaseNote, revokeOAuthAuthorization, setTeamMembership, toggleIssueReaction, updateIssue, updateIssueRecord, updateRelease, updateReleaseNote } from './api'
 import { resetFavoriteIntents, toggleFavorite } from './favorites'
 import { resetIssueMutationQueue } from './issue-mutation-queue'
 import { onTeamResourcesChange, pinResource, unpinResource, updateResource } from './team-resource-sync'
@@ -25,6 +26,19 @@ afterEach(() => {
 
 it('shares one workspace header helper across draft and other writes', () => {
   expect(apiSource.match(/['"]X-Workspace-Key['"]:\s*workspace\b/g)).toHaveLength(1)
+})
+
+it('matches the membership header to the addressed team after a workspace switch', async () => {
+  visit('other')
+  await setTeamMembership('first', 'team', 'six', true)
+  expect(vi.mocked(fetch).mock.calls[0][0]).toBe('/api/workspaces/first/teams/team/members/six')
+  expect(workspaces()).toEqual(['first'])
+})
+
+it('revokes a grant in the confirmed workspace after a workspace switch', async () => {
+  visit('other')
+  await revokeOAuthAuthorization('grant', 'first')
+  expect(workspaces()).toEqual(['first'])
 })
 
 it.each(['add', 'remove'])('keeps a queued favorite %s in its workspace', async operation => {
@@ -71,6 +85,15 @@ it.each(['rename', 'remove'])('keeps a pending team pin %s in its workspace', as
   visit('other')
   await Promise.all([pin, edit])
   expect(workspaces()).toEqual(['first', 'first'])
+})
+
+it('stops integration authorization after sign-out during configuration', async () => {
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(Response.json({}, { status: 400 }))
+  const saving = authorizeIntegration('example', {})
+  expect(fetch).toHaveBeenCalledOnce()
+  clearSessionCaches()
+  await expect(saving).rejects.toMatchObject({ status: 401 })
+  expect(fetch).toHaveBeenCalledOnce()
 })
 
 it('starts integration authorization in the configured workspace', async () => {
@@ -135,4 +158,13 @@ it('starts a matching issue in another workspace independently of a pending conf
   const results = await Promise.allSettled([first, other])
   expect(results.map(result => result.status)).toEqual(['rejected', 'fulfilled'])
   expect(started).toEqual(['first', 'other'])
+})
+
+it('keeps the current page after sign-out during authorization', async () => {
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ authorizationURL: '#authorize' }))
+  const pending = authorizeIntegration('example', {}, true)
+  expect(fetch).toHaveBeenCalledOnce()
+  clearSessionCaches()
+  await pending.catch(() => undefined)
+  expect(location.hash).toBe('')
 })
