@@ -338,15 +338,28 @@ func (f scaleIssueUpdateFixture) reloaded(t *testing.T) json.RawMessage {
 		}
 		return f.installed(t, oracle)
 	}
-	reloaded, err := store.OpenDatabase(f.reader.config)
-	if err != nil {
-		t.Fatal(err)
+	return f.installed(t, f.comparisonStore(t))
+}
+
+func TestScaleIssueUpdateComparisonReload(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	logs := captureHealthLog(t)
+	before := f.reloaded(t)
+	f.prepare(scaleIssueUpdateCase{})(t)
+	after := f.reloaded(t)
+	if bytes.Equal(before, after) || !bytes.Contains(after, []byte("tm-doc-a")) {
+		t.Fatal("comparison missed the new documents")
 	}
-	result := f.installed(t, reloaded)
-	if err := reloaded.Close(); err != nil {
-		t.Fatal(err)
+	if !bytes.Equal(after, f.reloaded(t)) {
+		t.Fatal("unchanged SQL rows produced a different comparison")
 	}
-	return result
+	if opens := strings.Count(logs.String(), "startup metadata preparation"); opens != 1 {
+		t.Fatalf("got %d comparison store startups, want one", opens)
+	}
+	fresh := openScaleServerTestStore(t, f.reader.config)
+	if !bytes.Equal(after, f.installed(t, fresh)) {
+		t.Fatal("comparison differs from a newly opened store")
+	}
 }
 
 func scaleIssueUpdateNormalize(t *testing.T, value any, started time.Time) string {

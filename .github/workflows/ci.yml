@@ -20,13 +20,19 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
-  # Main pushes keep the complete race, coverage, dialect and release-surface
-  # graph. Pull requests use scripts/ci/ci-scope.sh so a web-only change does
-  # not wait for Go shards, while workflow and unknown root changes stay broad.
+  # The nightly run, and a push to main whose files no pull request has passed
+  # with, keep the complete race, coverage, dialect and release-surface graph.
+  # Pull requests use scripts/ci/ci-scope.sh so a web-only change does not wait
+  # for Go shards, while workflow and unknown root changes stay broad.
   change-scope:
     name: CI scope
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     outputs:
+      nightly: ${{ steps.nightly.outputs.tests }}
       all: ${{ steps.scope.outputs.all }}
       api: ${{ steps.scope.outputs.api }}
       web: ${{ steps.scope.outputs.web }}
@@ -47,19 +53,41 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: git fetch --no-tags --depth=1 origin "$BASE_SHA"
 
+      # A merge often leaves main with exactly the files its pull request just
+      # passed with. Those checks are not repeated; the nightly run still covers
+      # main with the race detector and all three databases.
+      - name: Look for finished checks of the same files
+        id: tested
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/already-tested.sh "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
+
       - name: Determine changed surfaces
         id: scope
         env:
+          CI_SCOPE_ALREADY_TESTED: ${{ steps.tested.outputs.pull_request }}
           CI_SCOPE_BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
           CI_SCOPE_HEAD_SHA: ${{ github.sha }}
         run: scripts/ci/ci-scope.sh | tee -a "$GITHUB_OUTPUT"
 
+      - name: Choose the slow database tests left to the nightly run
+        id: nightly
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          tests=$(git diff --name-only "$BASE_SHA" "$GITHUB_SHA" | scripts/ci/nightly-tests.sh)
+          echo "Left to the nightly PostgreSQL and MySQL runs: $(wc -w <<< "$tests") tests"
+          echo "tests=$tests" >> "$GITHUB_OUTPUT"
+
       - name: Verify Docker Go toolchain pins
         run: scripts/ci/check-go-toolchain.sh
 
-  # The three vitest coverage gates run the same suite against different coverage
-  # scopes and thresholds, so they run side by side instead of one after another.
-  # "Web (Node 24 LTS)" below is the required status check that gathers them.
+  # The unit tests run once, split across shards, and one job checks the merged
+  # coverage against every threshold. "Web (Node 24 LTS)" below is the required
+  # status check that gathers them.
   web-checks:
     name: Web lint and route inventory
     needs: [change-scope]
@@ -102,24 +130,18 @@ jobs:
         run: node scripts/generate-openapi.mjs --check
 
   web-tests:
-    name: Web unit tests (${{ matrix.name }})
+    name: Web unit tests (${{ matrix.shard }}/3)
     needs: [change-scope]
     if: ${{ needs.change-scope.outputs.web == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: web
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: critical coverage
-            script: test:coverage
-          - name: workflow coverage gate
-            script: test:coverage:workflows
-          - name: whole-source coverage baseline
-            script: test:coverage:all
+        shard: [1, 2, 3]
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -145,12 +167,67 @@ jobs:
         if: steps.web-modules.outputs.cache-hit != 'true'
         run: npm ci
 
-      - name: Unit tests and coverage
-        run: npm run ${{ matrix.script }}
+      - name: Unit tests
+        env:
+          FLOW_COVERAGE_SHARD: '1'
+        run: npm run test:coverage -- --shard=${{ matrix.shard }}/3 --reporter=default --reporter=blob
+
+      - name: Upload shard results
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-test-results-${{ matrix.shard }}
+          path: web/.vitest/blob
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+
+  web-coverage:
+    name: Web coverage
+    needs: [change-scope, web-tests]
+    if: ${{ needs.change-scope.outputs.web == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.19.0
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Use project npm version
+        run: npm install --global npm@10.9.2
+
+      - name: Restore web node_modules
+        id: web-modules
+        uses: actions/cache@v5
+        with:
+          path: ${{ github.workspace }}/web/node_modules
+          key: web-node-modules-node24-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
+
+      - name: Install dependencies
+        if: steps.web-modules.outputs.cache-hit != 'true'
+        run: npm ci
+
+      - name: Download shard results
+        uses: actions/download-artifact@v8
+        with:
+          pattern: web-test-results-*
+          path: web/.vitest/blob
+          merge-multiple: true
+
+      - name: Check coverage of the complete run
+        run: npm run test:coverage -- --merge-reports
 
   web:
     name: Web (Node 24 LTS)
-    needs: [change-scope, web-checks, web-tests]
+    needs: [change-scope, web-checks, web-tests, web-coverage]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
@@ -387,7 +464,7 @@ jobs:
           # artifact still supplies the precompiled API binary, while Vite
           # serves the checked-out source tree.
           FLOW_E2E_WEB_MODE: dev
-        run: npm run test:e2e -- --shard=${{ matrix.shard }}/4
+        run: ../scripts/ci/browser-tests.sh ${{ matrix.shard }} 4
 
       - name: Smoke test the local store with the production web build
         if: matrix.shard == 4
@@ -414,7 +491,7 @@ jobs:
           exit "$status"
 
       - name: Run telemetry browser tests
-        if: matrix.shard == 1
+        if: matrix.shard == 3
         working-directory: web
         env:
           FLOW_E2E_API_BIN: ${{ runner.temp }}/browser-build/bin/flow-e2e-api
@@ -451,6 +528,8 @@ jobs:
           name: e2e-shard-${{ matrix.shard }}
           path: |
             ${{ runner.temp }}/flow-e2e-api.log
+            ${{ runner.temp }}/browser-copy-2
+            !${{ runner.temp }}/browser-copy-2/vite
             ${{ runner.temp }}/flow-auth-creates-api.log
             ${{ runner.temp }}/flow-local-store-api.log
             web/playwright-report
@@ -594,6 +673,7 @@ jobs:
         id: plan
         env:
           MODE: ${{ github.event_name == 'pull_request' && 'plain' || 'race' }}
+          GO_TEST_SHARD_SKIP: ${{ needs.change-scope.outputs.nightly }}
         run: scripts/ci/go-test-matrix.sh "$MODE" | tee -a "$GITHUB_OUTPUT"
 
   # Compile each sharded SQLite package once. The test jobs download these
@@ -740,6 +820,7 @@ jobs:
       - name: Check test shards cover every test once
         env:
           CHECK_PATTERNS: '1'
+          NIGHTLY: ${{ needs.change-scope.outputs.nightly }}
         run: |
           set -euo pipefail
           shards=../scripts/ci/go-test-shards.json
@@ -760,6 +841,19 @@ jobs:
               echo "::endgroup::"
             done
           done
+          # The database shards of this pull request, without the tests it
+          # leaves to the nightly run.
+          if [ -n "$NIGHTLY" ]; then
+            export GO_TEST_SHARD_SKIP=$NIGHTLY
+            ../scripts/ci/go-test-matrix.sh plain | sed -n 's/^dialect=//p' |
+              jq -r '.include[] | select(.shard == 1) | "\(.dialect) \(.package) \(.shards)"' > "$RUNNER_TEMP/shards"
+            while read -r dialect package total; do
+              echo "::group::$package scale tests of this pull request, $dialect, $total shards"
+              GO_TEST_SHARD_SELECTION=dialect GO_TEST_TIMINGS=../scripts/ci/go-test-timings-dialect.json SHARD_SCOPE=$dialect ../scripts/ci/go-test-shard.sh check "$package" "$total" < /dev/null
+              echo "::endgroup::"
+            done < "$RUNNER_TEMP/shards"
+            unset GO_TEST_SHARD_SKIP
+          fi
           # The race shards run this suite from the race-only binary; every
           # test it names must exist.
           echo "::group::./internal/store race-nocover suite"
@@ -1191,7 +1285,7 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      max-parallel: ${{ github.event_name == 'pull_request' && needs.change-scope.outputs.e2e == 'true' && 15 || 256 }}
+      max-parallel: ${{ github.event_name == 'pull_request' && needs.change-scope.outputs.e2e == 'true' && 12 || 256 }}
       matrix: ${{ fromJSON(needs.api-plan.outputs.dialect) }}
     services:
       postgres:
@@ -1218,6 +1312,7 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 30
     env:
       GO_TEST_SHARD_SELECTION: dialect
+      GO_TEST_SHARD_SKIP: ${{ needs.change-scope.outputs.nightly }}
       GO_TEST_TIMINGS: ../scripts/ci/go-test-timings-dialect.json
       SHARD_SCOPE: ${{ matrix.dialect }}
       FLOW_TEST_DATABASE_DRIVER: ${{ matrix.dialect }}

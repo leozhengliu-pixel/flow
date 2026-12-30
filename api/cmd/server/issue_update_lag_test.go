@@ -652,6 +652,11 @@ func (p *issueUpdatePeers) measure(t *testing.T, db *sql.DB, id, body string) ma
 	var ran []statement
 	var mu sync.Mutex
 	p.statement = func(query string, args []any) {
+		// The session notes at most once a minute that it was used. A slow
+		// machine passes that minute in the middle of the comparison.
+		if strings.HasPrefix(strings.TrimSpace(query), "UPDATE auth_sessions SET last_seen_at=") {
+			return
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		ran = append(ran, statement{query, slices.Clone(args)})
@@ -770,7 +775,6 @@ func TestIssueUpdateReadsByKey(t *testing.T) {
 	reads := map[string]map[string]editRead{}
 	for _, side := range []string{"small", "large"} {
 		grow(map[string]int{"small": 50, "large": 5000}[side])
-		// The session notes at most once a minute that it was used.
 		if w := p.patch(t, p.peer, p.admin, "warm-first", `{"title":"Before `+side+`"}`, nil); w.Code != http.StatusOK {
 			t.Fatalf("%d %s", w.Code, w.Body)
 		}

@@ -40,7 +40,8 @@
 #
 # GO_TEST_SHARD_SELECTION keeps only the named suite in go-test-selections.tsv.
 # GO_TEST_SHARD_FILTER (an extended regex, optional) filters the remaining
-# names.
+# names. GO_TEST_SHARD_SKIP (space-separated <package>/<test> names, printed by
+# nightly-tests.sh) leaves out the tests a pull request does not repeat.
 # SHARD_SCOPE (race, plain, postgres or mysql) leaves out the tests that scripts/ci/known-failing-tests.txt
 # (KNOWN_FAILING points at another file) lists for this package and scope: the
 # "Known failing (tracked)" job runs those instead. The check command fails when
@@ -57,6 +58,7 @@ MAX_PATTERN_BYTES=100000
 timings_file=${GO_TEST_TIMINGS:-$(dirname "$0")/go-test-timings.json}
 known_file=${KNOWN_FAILING:-$(dirname "$0")/known-failing-tests.txt}
 selections_file=$(dirname "$0")/go-test-selections.tsv
+nightly_file=$(dirname "$0")/nightly-tests.tsv
 known_packages='./cmd/server ./internal/store'
 known_scopes='race plain postgres mysql'
 
@@ -126,6 +128,12 @@ all_tests() {
     grep -E "$GO_TEST_SHARD_FILTER" "$candidates" > "$work/filtered" || true
   else
     cp "$candidates" "$work/filtered"
+  fi
+  if [ -n "${GO_TEST_SHARD_SKIP:-}" ]; then
+    tr ' ' '\n' <<< "$GO_TEST_SHARD_SKIP" | awk -v prefix="$(timings_key "$package")/" '
+      index($0, prefix) == 1 { print substr($0, length(prefix) + 1) }' | LC_ALL=C sort -u > "$work/skip"
+    LC_ALL=C comm -23 "$work/filtered" "$work/skip" > "$work/daily"
+    mv "$work/daily" "$work/filtered"
   fi
   if [ -n "${SHARD_SCOPE:-}" ]; then
     known_tests "$package" "$SHARD_SCOPE" > "$work/known"
@@ -347,6 +355,16 @@ case $command in
     if [ ! -s "$work/all" ]; then
       echo "$package has no tests" >&2
       exit 1
+    fi
+    # The nightly list may only name tests the database suites really run.
+    if [ "${GO_TEST_SHARD_SELECTION:-}" = dialect ]; then
+      awk -F '\t' -v package="$(timings_key "$package")" '!/^#/ && $1 == package { print $2 }' "$nightly_file" | LC_ALL=C sort > "$work/nightly"
+      missing=$(selected_tests dialect "$package" | LC_ALL=C comm -23 "$work/nightly" -)
+      if [ -n "$missing" ]; then
+        echo "tests of $package in $nightly_file that the dialect suite does not run once:" >&2
+        printf '%s\n' "$missing" >&2
+        exit 1
+      fi
     fi
     # A listed test that no longer exists must leave the known-failing list.
     known_entries | awk -v package="$(timings_key "$package")" '$1 == package { print $2 }' | LC_ALL=C sort -u > "$work/listed"

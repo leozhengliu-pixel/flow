@@ -24,7 +24,6 @@ test('empty chat has no Skills button and its "+" menu offers File and a Skill s
   await expect(skills).toBeVisible()
   await expect(skills.getByRole('menuitem', { name: 'Create skill' })).toHaveCSS('height', '32px')
   await expect(skills.getByRole('textbox')).toHaveCount(0)
-  await page.waitForTimeout(500)
   if (process.env.FLOW_CI_SHOTS) await page.screenshot({ path: `${process.env.FLOW_CI_SHOTS}/agent-skills.png`, animations: 'disabled' })
   await skills.getByRole('menuitem', { name: 'Create skill' }).click()
   await expect(page).toHaveURL(/settings\/skill\/new$/)
@@ -47,7 +46,6 @@ test('loop list owner is interactive and the editor retains compact daily contro
   await expect(page.getByRole('group', { name: 'Weekdays' })).toHaveCount(0)
   await expect(page.getByRole('spinbutton', { name: 'Interval', exact: true })).toHaveCSS('height', '26px')
   await expect(page.getByText('Reply only: the run changes nothing', { exact: true })).toBeVisible()
-  await page.waitForTimeout(500)
   if (process.env.FLOW_CI_SHOTS) await page.screenshot({ path: `${process.env.FLOW_CI_SHOTS}/agent-loop-editor.png`, animations: 'disabled' })
 })
 
@@ -68,6 +66,5 @@ test('run history has its tabs, overflow menu and title disclosure', async ({ pa
   await expect(page.getByRole('menuitem', { name: 'Show run history', exact: true })).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(page.getByRole('menu')).toHaveCount(0)
-  await page.waitForTimeout(500)
   if (process.env.FLOW_CI_SHOTS) await page.screenshot({ path: `${process.env.FLOW_CI_SHOTS}/agent-loop-run.png`, animations: 'disabled' })
 })

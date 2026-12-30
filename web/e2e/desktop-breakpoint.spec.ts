@@ -34,9 +34,11 @@ for (const width of [881, 900, 1000, 1024, 1280]) {
     const documentResponse = await request.post('/api/documents', { headers, data: { title: 'Breakpoint document', content: 'Layout verification' } })
     expect(documentResponse.status()).toBe(201)
     const document = await documentResponse.json()
-    const routes = ['my-issues/assigned', `team/${team.key}/all`, `issue/${issue.identifier}`, 'projects/all', `project/${project.slugId}/overview`, 'inbox', `document/${document.slugId}`, `team/${team.key}/documents`]
+    const routes = [`team/${team.key}/all`, `issue/${issue.identifier}`, 'projects/all', `project/${project.slugId}/overview`, 'inbox', `document/${document.slugId}`, `team/${team.key}/documents`, 'my-issues/assigned']
 
     await page.setViewportSize({ width, height: 900 })
+    await page.goto(`/${workspaceKey}/settings/account/preferences`)
+    await expect(page.locator('.settings-sidebar')).toBeVisible()
     for (const route of routes) {
       await page.goto(`/${workspaceKey}/${route}`)
       await expect(page.locator('html')).toHaveAttribute('data-sidebar-mode', 'expanded')
@@ -47,9 +49,6 @@ for (const width of [881, 900, 1000, 1024, 1280]) {
       await expect(page.locator('main [data-sidebar-trigger]').first()).toBeHidden()
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     }
-    await page.goto(`/${workspaceKey}/settings/account/preferences`)
-    await expect(page.locator('.settings-sidebar')).toBeVisible()
-    await page.goto(`/${workspaceKey}/my-issues/assigned`)
     await page.locator('.sidebar-compose').click()
     await expect(page.getByRole('dialog', { name: 'New issue', exact: true })).toBeVisible()
     await page.keyboard.press('Escape')
@@ -62,9 +61,9 @@ for (const width of [881, 900, 1000, 1024, 1280]) {
 }
 
 test('keeps the drawer below the boundary and docks again on resize', async ({ page, workspaceKey }) => {
-  for (const width of [880, 390, 375, 881]) {
+  for (const [index, width] of [880, 390, 375, 881].entries()) {
     await page.setViewportSize({ width, height: 900 })
-    await page.goto(`/${workspaceKey}/my-issues/assigned`)
+    if (index === 0) await page.goto(`/${workspaceKey}/my-issues/assigned`)
     await expect(page.locator('html')).toHaveAttribute('data-sidebar-mode', width <= 880 ? 'compact' : 'expanded')
     await expect(page.locator('[data-my-issues-surface]')).toBeVisible()
     await expect(page.locator('.sidebar-shell')).toHaveCount(0)

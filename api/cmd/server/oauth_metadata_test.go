@@ -280,14 +280,8 @@ func (f scaleTeamCreateFixture) oauthMetadataRun(t *testing.T, source string, ca
 			service.store.WorkspaceMetadataDecodes(), service.store.MetadataWorkUsedForTesting())
 	}
 	installed := oauthMetadataImage(t, service.store, workspace, exactFields...)
-	reloaded, err := store.OpenDatabase(f.reader.config)
-	if err != nil {
-		t.Fatal(err)
-	}
+	reloaded := f.comparisonStore(t)
 	fresh := oauthMetadataImage(t, reloaded, workspace, exactFields...)
-	if err := reloaded.Close(); err != nil {
-		t.Fatal(err)
-	}
 	if service.store.BoundedMetadataEnabled() {
 		oauthMetadataPreferenceDefaults(t, installed, got.State.Metadata)
 		oauthMetadataPreferenceDefaults(t, fresh, got.State.Metadata)

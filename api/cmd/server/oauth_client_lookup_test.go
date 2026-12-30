@@ -113,14 +113,8 @@ func (f scaleTeamCreateFixture) oauthClientLookupRun(t *testing.T, source string
 		t.Fatalf("%s: retained metadata work %d", source, service.store.MetadataWorkUsedForTesting())
 	}
 	installed := oauthMetadataImage(t, service.store, workspace, exactFields...)
-	reloaded, err := store.OpenDatabase(f.reader.config)
-	if err != nil {
-		t.Fatal(err)
-	}
+	reloaded := f.comparisonStore(t)
 	fresh := oauthMetadataImage(t, reloaded, workspace, exactFields...)
-	if err := reloaded.Close(); err != nil {
-		t.Fatal(err)
-	}
 	if service.store.BoundedMetadataEnabled() {
 		for _, name := range exactFields {
 			want, have := scaleTriageNormalize(t, fresh[name], started), scaleTriageNormalize(t, installed[name], started)

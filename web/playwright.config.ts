@@ -8,6 +8,14 @@ export const desktopPerformanceSpecs = [
   '**/desktop-issue-navigation-feedback.spec.ts',
 ]
 const standaloneSpecs = ['**/security/**', '**/local-store/**', '**/telemetry/**', '**/auth-creates/**', ...desktopPerformanceSpecs]
+// A second copy of the suite on the same machine moves every port by this much.
+const offset = Number(process.env.FLOW_E2E_PORT_OFFSET ?? 0)
+const ports = { web: 4173 + offset, api: 4180 + offset, provider: 4190 + offset }
+if (offset) {
+  // Specs that address the servers directly read these.
+  process.env.FLOW_MOBILE_BASE_URL ??= `http://127.0.0.1:${ports.web}`
+  for (const name of ['FLOW_E2E_API_URL', 'FLOW_MOBILE_API', 'FLOW_MOBILE_API_URL']) process.env[name] ??= `http://127.0.0.1:${ports.api}`
+}
 const browserMode = process.env.FLOW_E2E_WEB_MODE === 'preview' ? 'preview' : 'dev'
 
 export function browserWebServers(
@@ -59,7 +67,8 @@ export function browserWebServers(
 export default defineConfig({
   testDir: './e2e',
   testIgnore: standaloneSpecs,
-  timeout: 30_000,
+  // Two copies share a machine's processors in CI. The limit only catches a test that hangs.
+  timeout: Number(process.env.FLOW_E2E_TEST_TIMEOUT ?? 30_000),
   // The regular suite uses Vite's dev server so source-only E2E fixtures stay
   // available. The performance suite opts into the production preview.
   expect: { timeout: process.env.CI ? 10_000 : 5_000 },
@@ -69,7 +78,7 @@ export default defineConfig({
   reporter: process.env.CI ? [['list'], ['github'], ['html', { open: 'never' }]] : 'list',
   reportSlowTests: { max: 10, threshold: 0 },
   use: {
-    baseURL: 'http://127.0.0.1:4173',
+    baseURL: `http://127.0.0.1:${ports.web}`,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
   },
@@ -81,5 +90,5 @@ export default defineConfig({
     // Exclude them before sharding so skipped tests do not skew shard sizes.
     { name: 'mobile-chromium', testIgnore: [...standaloneSpecs, '**/desktop-*.spec.ts', '**/keyboard-shortcuts.spec.ts', '**/loops-output-contract.spec.ts'], use: { ...devices['Pixel 7'], ...(process.env.CI ? {} : { channel: 'chrome' }) } },
   ],
-  webServer: browserWebServers({ web: 4173, api: 4180, provider: 4190 }, browserMode),
+  webServer: browserWebServers(ports, browserMode),
 })
