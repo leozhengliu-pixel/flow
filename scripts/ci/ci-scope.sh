@@ -11,6 +11,12 @@ ref=${GITHUB_REF:-}
 base=${CI_SCOPE_BASE_SHA:-${GITHUB_BASE_SHA:-}}
 head=${CI_SCOPE_HEAD_SHA:-${GITHUB_SHA:-HEAD}}
 
+# The merged pull request already passed with these files.
+if [ "$event" = push ] && [ -n "${CI_SCOPE_ALREADY_TESTED:-}" ]; then
+  printf '%s=false\n' all api web sdk e2e integration dialect packaging
+  exit 0
+fi
+
 if [ "$event" != pull_request ] || [ "$ref" = refs/heads/main ]; then
   printf '%s\n' \
     'all=true' \

@@ -412,14 +412,8 @@ func (f scaleTeamCreateFixture) run(t *testing.T, source string, call func(*serv
 			service.store.WorkspaceMetadataDecodes(), service.store.MetadataWorkUsedForTesting())
 	}
 	got.Installed = f.installed(t, service.store)
-	reloaded, err := store.OpenDatabase(f.reader.config)
-	if err != nil {
-		t.Fatal(err)
-	}
+	reloaded := f.comparisonStore(t)
 	got.Reloaded = f.installed(t, reloaded)
-	if err := reloaded.Close(); err != nil {
-		t.Fatal(err)
-	}
 	got.Installed = scaleTeamCreateInstalledDelta(t, before, got.Installed)
 	return got, started
 }

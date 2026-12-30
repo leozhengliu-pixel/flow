@@ -137,6 +137,8 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => ({
       },
     },
   },
+  // Two development servers of one checkout must not share the prepared packages.
+  cacheDir: process.env.VITE_CACHE_DIR,
   server: {
     port: 5173,
     proxy: { '/api': { target: apiProxyTarget, ws: true }, '/uploads': apiProxyTarget, '/scim': apiProxyTarget },

@@ -21,3 +21,5 @@ web/test-results-auth-creates/
 # Feature tour recordings: demo credentials, sessions and raw frames
 /scripts/feature-tour/.state/
 /scripts/feature-tour/.work/
+web/.vitest/
+web/coverage/

@@ -11,11 +11,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 type scaleFixture struct {
@@ -52,10 +55,36 @@ func openJournalScaleDatabase(t *testing.T, config DatabaseConfig) scaleFixture 
 	return seedJournalScaleDatabase(t, repo)
 }
 
+// Only the fixed test password's full-cost derivation is process-wide.
+var journalOwnerHash = sync.OnceValues(func() (string, error) {
+	hash, err := bcrypt.GenerateFromPassword([]byte("p09-fixture-password"), bcrypt.DefaultCost)
+	return string(hash), err
+})
+
+func registerJournalOwner(ctx context.Context, repo *SQLiteStore) (domain.User, string, error) {
+	const name = "P09 owner"
+	email := normalizeEmail(idgen.New("scale-p09-") + "@example.test")
+	if err := checkTextFields(textField{"name", name, domain.UserNameMaxLength}, textField{"email", email, domain.EmailMaxLength}); err != nil {
+		return domain.User{}, "", err
+	}
+	hash, err := journalOwnerHash()
+	if err != nil {
+		return domain.User{}, "", err
+	}
+	user := domain.User{ID: idgen.New("usr_"), Name: name, DisplayName: name, Email: email, Active: true}
+	now := formatStoredTime(time.Now().UTC())
+	if _, err := repo.db.ExecContext(ctx, `INSERT INTO auth_users(id,email,name,display_name,password_hash,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)`,
+		user.ID, user.Email, user.Name, user.DisplayName, hash, 1, now, now); err != nil {
+		return domain.User{}, "", err
+	}
+	token, err := repo.createAuthToken(ctx, user.ID, "verify", 24*time.Hour)
+	return user, token, err
+}
+
 func seedJournalScaleDatabase(t *testing.T, repo *SQLiteStore) scaleFixture {
 	t.Helper()
 	t.Cleanup(func() { _ = repo.Close() })
-	user, token, err := repo.Register(t.Context(), "P09 owner", idgen.New("scale-p09-")+"@example.test", "p09-fixture-password")
+	user, token, err := registerJournalOwner(t.Context(), repo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,6 +116,42 @@ func seedJournalScaleDatabase(t *testing.T, repo *SQLiteStore) scaleFixture {
 	}
 	workspace = data.Workspace.URLKey
 	return scaleFixture{repo, data}
+}
+
+func TestJournalFixtureOwnerIsolation(t *testing.T) {
+	config := journalScaleDatabaseConfig(t)
+	first := openJournalScaleDatabase(t, config)
+	owner := first.data.Viewer
+	var other domain.User
+	t.Run("second", func(t *testing.T) {
+		second := openJournalScaleDatabase(t, config)
+		other = second.data.Viewer
+		if owner.ID == other.ID || owner.Email == other.Email || first.data.Workspace.ID == second.data.Workspace.ID {
+			t.Fatal("fixtures share an identity or workspace")
+		}
+		var matches int
+		if err := first.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM auth_users a JOIN auth_users b ON a.password_hash=b.password_hash WHERE a.id=? AND b.id=?`, owner.ID, other.ID).Scan(&matches); err != nil || matches != 1 {
+			t.Fatalf("expected one shared fixture password derivation, matches=%d err=%v", matches, err)
+		}
+		for _, user := range []domain.User{owner, other} {
+			var used int
+			if err := first.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM auth_tokens WHERE user_id=? AND kind='verify' AND used_at IS NOT NULL`, user.ID).Scan(&used); err != nil || used != 1 {
+				t.Fatalf("owner verification count=%d err=%v", used, err)
+			}
+			if session, _, err := first.Login(t.Context(), user.Email, "p09-fixture-password"); err != nil || session.User.ID != user.ID {
+				t.Fatalf("owner login: %v", err)
+			}
+		}
+	})
+	if other.ID == "" {
+		return
+	}
+	if _, _, err := first.Login(t.Context(), other.Email, "p09-fixture-password"); !errors.Is(err, ErrAuthInvalid) {
+		t.Fatalf("removed owner login: %v", err)
+	}
+	if session, _, err := first.Login(t.Context(), owner.Email, "p09-fixture-password"); err != nil || session.User.ID != owner.ID {
+		t.Fatalf("remaining owner login: %v", err)
+	}
 }
 
 func scaleHead(t *testing.T, f scaleFixture) string {

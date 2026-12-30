@@ -1,5 +1,6 @@
 import { expect } from '@playwright/test'
 import { test } from './workspace-fixture'
+import { waitForEntrance } from './wait-for-motion'
 import type { BootstrapData, FlowDocument } from '../src/types/flow'
 import { modelRecordKey, type SyncWireRecord } from '../src/lib/sync-wire'
 
@@ -92,7 +93,6 @@ test('document list aligns its metadata and opens intrinsic metadata and subscri
   await expect(metadata.locator('.document-meta-popover__row')).toHaveCount(2)
   await expect(metadata.locator('.document-meta-popover__row').first()).toHaveCSS('height', '28px')
   await expect(metadata).toHaveCSS('padding', '6px 12px')
-  await page.waitForTimeout(500)
   if (process.env.FLOW_CI_SHOTS) await page.screenshot({ path: `${process.env.FLOW_CI_SHOTS}/docs-metadata.png`, animations: 'disabled' })
   await page.keyboard.press('Escape')
   await page.getByRole('button', { name: 'Change document subscribers' }).click()
@@ -142,7 +142,6 @@ test('document insert and inline comments fit the same article without reflow', 
   await expect(page.locator('.document-thread-card:not(.is-draft)').getByText('A contained desktop comment.')).toBeVisible()
   const thread = page.locator('.document-thread-card:not(.is-draft)').first()
   expect((await thread.boundingBox())!.x + (await thread.boundingBox())!.width).toBeLessThanOrEqual(1440)
-  await page.waitForTimeout(500)
   if (process.env.FLOW_CI_SHOTS) await page.screenshot({ path: `${process.env.FLOW_CI_SHOTS}/docs-comment.png`, animations: 'disabled' })
   await editor.click()
   await page.keyboard.press('ControlOrMeta+End')
@@ -199,7 +198,7 @@ test('the same non-owner role and one-version history omit inapplicable controls
   await expect(history.locator('.document-history-date')).toBeVisible()
   await expect(history.locator('.document-history-version-author')).toHaveCSS('gap', '8px')
   await expect(history.locator('.document-history-scroll')).toHaveCSS('padding', '52px 16px 84px 24px')
-  await page.waitForTimeout(500)
+  await waitForEntrance(history)
   const box = (await history.boundingBox())!
   expect(Math.abs(box.x - 210)).toBeLessThanOrEqual(1)
   expect(Math.abs(box.height - 721)).toBeLessThanOrEqual(1)

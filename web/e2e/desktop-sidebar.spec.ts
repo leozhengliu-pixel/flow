@@ -51,9 +51,9 @@ test('collapses the desktop sidebar sections with 8px gaps', async ({ page, work
   await page.goto(`/${workspaceKey}/agent`)
 
   await page.locator('.sidebar-section-workspace .section-label').click()
-  await page.waitForTimeout(350)
+  await expect(page.locator('.sidebar-section-workspace .section-content')).toHaveCount(0)
   await page.locator('.sidebar-section-teams .section-label').click()
-  await page.waitForTimeout(400)
+  await expect(page.locator('.sidebar-section-teams .section-content')).toHaveCount(0)
 
   const boxes = await page.evaluate(() => {
     const rect = (selector: string) => {

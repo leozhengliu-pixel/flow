@@ -29,7 +29,6 @@ test('same welcome-only data keeps seven filters, unread count and the plain pre
   const preview = page.getByRole('region', { name: 'Notification preview', exact: true })
   await expect(preview.getByRole('button', { name: 'Add to favorites', exact: true })).toHaveCount(0)
   await expect(preview.getByRole('button', { name: 'Issue options', exact: true })).toHaveCount(0)
-  await page.waitForTimeout(500)
   if (process.env.FLOW_CI_SHOTS) await page.screenshot({ path: `${process.env.FLOW_CI_SHOTS}/inbox-welcome.png`, animations: 'disabled' })
 })
 
@@ -45,7 +44,6 @@ test('Pulse keeps the measured desktop illustration and full text column', async
   await expect(body.locator('.pulse-empty-content')).toHaveCSS('gap', '24px')
   await expect(body.locator('.pulse-empty-copy')).toHaveCSS('gap', '8px')
   await expect(body.locator('.pulse-empty-actions')).toHaveCSS('width', '340px')
-  await page.waitForTimeout(500)
   if (process.env.FLOW_CI_SHOTS) await page.screenshot({ path: `${process.env.FLOW_CI_SHOTS}/inbox-pulse.png`, animations: 'disabled' })
 })
 
@@ -62,7 +60,6 @@ test('Reviews onboarding offers a real connection action and persisted opt-out',
   await expect(page).toHaveURL(/settings\/integrations\/github$/)
   await page.goto(`/${workspaceKey}/reviews`)
   await expect(page.getByRole('button', { name: 'Connect GitLab', exact: true })).toBeVisible()
-  await page.waitForTimeout(500)
   if (process.env.FLOW_CI_SHOTS) await page.screenshot({ path: `${process.env.FLOW_CI_SHOTS}/inbox-reviews.png`, animations: 'disabled' })
   for (const width of [375, 390]) {
     await page.setViewportSize({ width, height: 844 })

@@ -1,5 +1,6 @@
 import { expect } from '@playwright/test'
 import { test } from './workspace-fixture'
+import { waitForEntrance } from './wait-for-motion'
 
 test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, timezoneId: 'Pacific/Auckland' })
 
@@ -14,7 +15,7 @@ test('sidebar issue shortcuts appear on hover and focus without navigating', asy
   await expect(tooltip.locator('.sidebar-issues-shortcut')).toHaveCount(3)
   await expect(tooltip.locator('kbd')).toHaveText(['G', 'E', 'G', 'A', 'G', 'B'])
   await expect(tooltip.locator('.sidebar-issues-shortcuts')).toHaveCSS('gap', '4px')
-  await page.waitForTimeout(200)
+  await waitForEntrance(tooltip)
   const trigger = (await link.boundingBox())!
   expect(trigger.height).toBe(28)
   const card = (await tooltip.boundingBox())!
