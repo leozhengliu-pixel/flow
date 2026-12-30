@@ -4,6 +4,14 @@ import path from 'node:path'
 import ts from 'typescript'
 import { test } from './workspace-fixture'
 
+// Both fixture pages use the same source tree. Each page receives its own serialized copy.
+let cachedInventory: ReturnType<typeof consumers> | undefined
+
+function avatarInventory() {
+  cachedInventory ??= consumers()
+  return cachedInventory
+}
+
 function consumers() {
   const result: Array<{ label: string; classes: Array<string | { file: string; key: string }>; parent: string }> = []
   const visitDirectory = (directory: string) => {
@@ -46,7 +54,7 @@ function consumers() {
 test('every avatar consumer has a size, and arbitrary initials fit its bounds', async ({ page, workspaceKey }) => {
   await page.goto(`/${workspaceKey}/agent`)
   await expect(page.locator('.app')).toBeVisible()
-  const inventory = consumers()
+  const inventory = avatarInventory()
   expect(inventory.length).toBeGreaterThan(100)
   await page.evaluate(async inventory => {
     const modulePath = '/e2e/avatar-consumers-fixture.tsx'
@@ -75,7 +83,7 @@ test('every avatar consumer has a size, and arbitrary initials fit its bounds', 
 test('Latin initials take the reference font size for their avatar size and inherit their weight', async ({ page, workspaceKey }) => {
   await page.goto(`/${workspaceKey}/agent`)
   await expect(page.locator('.app')).toBeVisible()
-  const inventory = consumers()
+  const inventory = avatarInventory()
   await page.evaluate(async inventory => {
     const modulePath = '/e2e/avatar-consumers-fixture.tsx'
     const fixture = await import(/* @vite-ignore */ modulePath)
@@ -134,23 +142,25 @@ test('meeting attendee avatars keep their initials beside the name in every layo
     await route.fulfill({ response, json: data })
   })
   try {
-    for (const width of [1440, 375, 390]) for (const theme of ['Dark', 'Light']) for (const locale of ['en-US', 'zh-CN']) {
+    for (const theme of ['Dark', 'Light']) for (const locale of ['en-US', 'zh-CN']) {
       name = locale === 'zh-CN' ? '中 文' : 'William Worthington-Williams'
       await request.patch('/api/account/settings', { headers, data: { interfaceTheme: theme, language: locale } })
-      await page.setViewportSize({ width, height: width === 1440 ? 900 : width === 375 ? 667 : 844 })
-      await page.goto(`/${workspaceKey}/meeting/${meeting.id}`)
-      const chip = page.locator('.meeting-attendee-chip').first(), avatar = chip.locator('[data-user-avatar]')
-      await expect(chip).toContainText(name)
-      await expect(avatar).toHaveCSS('width', '18px')
-      await expect(avatar).toHaveCSS('height', '18px')
-      await page.evaluate(() => document.fonts.ready)
-      await expect.poll(() => chip.evaluate(element => {
-        const avatar = element.querySelector('[data-user-avatar]')!.getBoundingClientRect()
-        const text = element.querySelector('.user-avatar-initials')!.getBoundingClientRect()
-        const label = element.querySelector(':scope > span:last-child')!.getBoundingClientRect()
-        return text.left >= avatar.left - 0.02 && text.right <= avatar.right + 0.02 && label.left >= avatar.right
-      })).toBe(true)
-      if (process.env.FLOW_REVIEW_SHOTS) await chip.screenshot({ path: `${process.env.FLOW_REVIEW_SHOTS}/meeting-avatar-${width}-${theme}-${locale}.png` })
+      for (const [index, width] of [1440, 375, 390].entries()) {
+        await page.setViewportSize({ width, height: width === 1440 ? 900 : width === 375 ? 667 : 844 })
+        if (index === 0) await page.goto(`/${workspaceKey}/meeting/${meeting.id}`)
+        const chip = page.locator('.meeting-attendee-chip').first(), avatar = chip.locator('[data-user-avatar]')
+        await expect(chip).toContainText(name)
+        await expect(avatar).toHaveCSS('width', '18px')
+        await expect(avatar).toHaveCSS('height', '18px')
+        await page.evaluate(() => document.fonts.ready)
+        await expect.poll(() => chip.evaluate(element => {
+          const avatar = element.querySelector('[data-user-avatar]')!.getBoundingClientRect()
+          const text = element.querySelector('.user-avatar-initials')!.getBoundingClientRect()
+          const label = element.querySelector(':scope > span:last-child')!.getBoundingClientRect()
+          return text.left >= avatar.left - 0.02 && text.right <= avatar.right + 0.02 && label.left >= avatar.right
+        })).toBe(true)
+        if (process.env.FLOW_REVIEW_SHOTS) await chip.screenshot({ path: `${process.env.FLOW_REVIEW_SHOTS}/meeting-avatar-${width}-${theme}-${locale}.png` })
+      }
     }
   } finally {
     await request.patch('/api/account/settings', { headers, data: { interfaceTheme: 'System preference', language: 'en-US' } })
