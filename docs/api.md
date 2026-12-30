@@ -408,7 +408,7 @@ only the conflicting IDs in request order. `current` is an array of the
 corresponding issues in the same order. Review those rows before retrying.
 If you lose read access, you can get `403` instead of conflict details.
 Other requests may have succeeded. Each committed batch has its own
-[loop trigger limit](verification/loops-api-contract.md#bulk-issue-edits).
+[loop trigger limit](loops-api.md#bulk-issue-edits).
 
 After a bulk edit commits, Flow queues enabled status notifications for team
 channels. Group chats are excluded.
@@ -644,7 +644,7 @@ The web app starts with `GET /api/agent/sessions?cursor=` and follows
 for the viewer, most recently updated first. If an item has
 `messagesOmitted: true`, fetch `GET /api/agent/sessions/{id}` to read it.
 Omitting the `cursor` parameter returns an array of all active chats in
-stored order. See the [history response](verification/loops-api-contract.md#agent-loop-builder).
+stored order. See the [history response](loops-api.md#agent-loop-builder).
 
 ## Rate limits
 
