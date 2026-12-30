@@ -245,6 +245,28 @@ describe('shared realtime stream', () => {
 
     const retained = { workspaceKey: 'acme', viewerId: 'viewer', localWorkspaceId: 'workspace', baselineCursor: '10', route: '/acme/issues' }
 
+    it.each(['same', 'viewer', 'workspace', 'key', 'store removed'])('scopes the retained cursor on departure (%s)', async change => {
+      const local = makeBootstrap({ issueCollectionPaged: false })
+      const initialProps: { snapshot: typeof local; cursor?: string } = { snapshot: local, cursor: '7' }
+      const view = renderHook(({ snapshot, cursor }) => useWorkspaceRealtime({
+        workspaceKey: snapshot.workspace.urlKey, viewerId: snapshot.viewer.id, route: '/issues', snapshot,
+        localWorkspaceId: !cursor && change === 'store removed' ? undefined : snapshot.workspace.id,
+        baselineCursor: cursor, onRemoteSync: vi.fn(),
+      }), { initialProps })
+      try {
+        view.rerender({ snapshot: local, cursor: '9' })
+        expect(FakeStream.all).toHaveLength(1)
+        const snapshot = {
+          ...local, issueCollectionPaged: true,
+          viewer: change === 'viewer' ? { ...local.viewer, id: 'other' } : local.viewer,
+          workspace: { ...local.workspace, ...(change === 'workspace' && { id: 'new' }), ...(change === 'key' && { urlKey: 'other' }) },
+        }
+        view.rerender({ snapshot, cursor: undefined })
+        await act(async () => settle())
+        expect(FakeStream.live().map(since)).toEqual([change === 'same' ? '9' : null])
+      } finally { view.unmount() }
+    })
+
     it('opens the exact paged stream URL on first visit, promotion and reconnect', async () => {
       const snapshot = makeBootstrap()
       snapshot.workspace = { ...snapshot.workspace, urlKey: 'acme', id: 'first' }

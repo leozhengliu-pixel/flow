@@ -10,6 +10,7 @@ import { myIssuesMembership } from '@/components/my-issues/use-my-issues-control
 import { ReleasesPage } from '@/components/releases/releases-page'
 import { I18nProvider } from '@/i18n/i18n'
 import * as api from '@/lib/api'
+import { mergeWorkspaceDirectory } from '@/lib/issue-detail-cache'
 import { classifyRealtimeEvent } from '@/lib/realtime-dispatch'
 import { applyEntityPlan } from '@/lib/realtime-entity-sync'
 import { FakeEventSource } from '@/test/fake-event-source'
@@ -21,15 +22,24 @@ vi.mock('@/lib/realtime-storage', () => ({ storageChannel: () => undefined, hold
 vi.mock('@/lib/local-store-outbox', () => ({ connectLocalOutbox: () => ({ owner: vi.fn(), close: vi.fn() }) }))
 vi.mock('@/components/cycles/use-cycle-graph', () => ({ useCycleGraph: () => ({}) }))
 
-const cycle = { id: 'c1', teamId: 'team-1', name: 'Cycle 1', number: 1, status: 'completed', startsAt: '2026-10-01', endsAt: '2026-10-14', resources: [] } as unknown as Cycle
-const pipeline = { id: 'p1', slugId: 'harbor', name: 'Harbor', type: 'scheduled', stages: ['Testing'], stageStatuses: { Testing: 'inProgress' }, teamIds: [cycle.teamId] } as ReleasePipeline
+const dates = { createdAt: '2026-10-01', updatedAt: '2026-10-01' }
+const cycle: Cycle = {
+  ...dates, id: 'c1', teamId: 'team-1', name: 'Cycle 1', number: 1, status: 'completed', startsAt: '2026-10-01', endsAt: '2026-10-14',
+  description: '', capacity: 80, favorite: false, resources: [],
+}
+const pipeline: ReleasePipeline = {
+  ...dates, id: 'p1', slugId: 'harbor', name: 'Harbor', type: 'scheduled', stages: ['Testing'], stageStatuses: { Testing: 'inProgress' },
+  teamIds: [cycle.teamId], production: true, position: 0, pathFilters: [], autoGenerateReleaseNotes: false,
+}
 const rows = Array.from({ length: 80 }, (_, i) => makeIssue({
   id: 'i' + i, title: 'Signal ' + i, number: i + 1, identifier: 'TST-' + (i + 1), sortOrder: i, state: i % 2 ? started : backlog, project, cycleId: cycle.id,
 }))
-const release = { id: 'r1', slugId: 'signals', name: 'Signals', pipelineId: pipeline.id, stage: 'Testing', status: 'inProgress',
-  issueIds: rows.map(row => row.id), resources: [], projectIds: [project.id] } as unknown as Release
+const release: Release = {
+  ...dates, id: 'r1', slugId: 'signals', name: 'Signals', pipelineId: pipeline.id, stage: 'Testing', status: 'inProgress',
+  issueIds: rows.map(row => row.id), resources: [], projectIds: [project.id], subscriberIds: [], creator: viewer, position: 0, version: '', description: '',
+}
 const local = makeBootstrap({ favorites: [], issues: rows, teamMembers: [], teamSettings: {}, cycleSettings: {}, cycles: [cycle], releasePipelines: [pipeline], releases: [release], issueCollectionPaged: false })
-const paged = { ...local, issues: [], issueCollectionPaged: true }
+const paged = mergeWorkspaceDirectory(local, { ...local, issues: [], issueCollectionPaged: true })
 const queries = {
   Team: { teamId: cycle.teamId, includeSubTeams: true },
   'My issues': { filter: myIssuesMembership('assigned', paged) },
@@ -103,10 +113,12 @@ it.each(['Release', 'Team', 'My issues', 'Project', 'Saved view', 'Cycle'] as co
   check()
   act(() => stream.onopen?.())
   check()
+  act(() => stream.emit('connected_1', { type: 'connected', payload: { cursor: 41 } }))
   act(() => stream.emit('edit', { type: 'project.updated', seq: 41, aggregateId: project.id, payload: { entity: { ...project, name: 'Inspection 1' } } }))
   await screen.findByText('Inspection 1', { selector: 'output' })
   check()
   expect(stream.url).toContain('since=40')
+  expect(read).toHaveBeenCalledOnce()
   if (list === 'Release') {
     const [gone, kept] = Array.from(scroller.querySelectorAll<HTMLElement>('[data-issue-row-id]'), row => row.dataset.issueRowId!)
     const items = rows.filter(row => row.id !== gone).map(row => row.id === kept ? { ...row, title: 'Confirmed signal' } : row)
