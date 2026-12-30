@@ -1343,6 +1343,10 @@ func (s *server) mutateAnyComment(ctx context.Context, actor mcpActor, data doma
 	if err != nil {
 		return nil, err
 	}
+	if operation == "delete" && s.store.BoundedMetadataEnabled() && store.IsIssueDiscussionMutation(ctx) &&
+		!write.allows(s, &data, aggregateID, comment, operation) {
+		return nil, mcpForbidden()
+	}
 	if operation != "delete" && (updateID != "" || strings.HasPrefix(eventType, "document.") || strings.HasPrefix(eventType, "initiative.")) {
 		handlers := map[string]http.HandlerFunc{
 			"document.comment_created": s.createDocumentComment, "initiative.commented": s.createInitiativeComment,
