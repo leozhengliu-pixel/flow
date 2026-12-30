@@ -70,7 +70,7 @@ type writeAdmission struct {
 	workspace, workspaceID string
 	target, actor          string
 	documentReadOnly       bool
-	missingComment         bool   // A visible issue no longer contains the deletion target.
+	commentDeleteErr       error  // Checked again against the live session and epoch before responding.
 	documentID             string // Canonical identity behind a document alias.
 	epoch                  string // Policy epoch of the snapshot.
 	sessionCheck           store.DocumentSaveCheck

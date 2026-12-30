@@ -51,6 +51,9 @@ func TestCommentDeletionOwnAndForeign(t *testing.T) {
 				holds := commentAuthorityDiscussionHolds()
 				writer := false
 				ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+					if status != http.StatusNoContent && strings.HasPrefix(q, "SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='threadSubscriptions'") {
+						t.Error("refused or repeated delete read thread subscriptions")
+					}
 					if strings.Contains(q, "_flowCollections") && strings.HasSuffix(q, " FROM workspace_states WHERE workspace_key=?") {
 						writer = true
 					}
@@ -74,6 +77,8 @@ func TestCommentDeletionOwnAndForeign(t *testing.T) {
 			remove(root.ID, http.StatusNoContent)
 			remove(root.ID, http.StatusNotFound)
 			check(0, 0)
+			other := authRequest[domain.Comment](t, member, http.MethodPost, url, map[string]string{"body": "Another root"}, ws, http.StatusCreated)
+			authRequest[any](t, f.admin, http.MethodDelete, url+"/"+other.ID, nil, ws, http.StatusNoContent)
 		})
 	}
 	t.Run("notifications", func(t *testing.T) {

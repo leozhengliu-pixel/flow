@@ -64,7 +64,15 @@ func discussionWriteGrant(s *server, r *http.Request, admitted *writeAdmission) 
 	data = store.ProjectIssuePolicy(data)
 	data.Issues = issues
 	admitted.granted = data
-	admitted.missingComment = author == "" && len(parts) == 5 && r.Method == http.MethodDelete
+	if len(parts) == 5 && r.Method == http.MethodDelete {
+		// Refuse before selecting subscriptions. The write still checks
+		// moderation using the locked membership and comment.
+		if author == "" {
+			admitted.commentDeleteErr = errNotFound
+		} else if !canModerateComment(&data, domain.Comment{User: domain.User{ID: author}}) {
+			admitted.commentDeleteErr = store.ErrAuthForbidden
+		}
+	}
 	return s.discussionWriteAllowed(data, r.Method, parts[3:], author), nil
 }
 
@@ -110,8 +118,8 @@ func (s *server) discussionRoute(ordinary, handler http.HandlerFunc) http.Handle
 			ordinary(w, r)
 			return
 		}
-		if admitted.missingComment {
-			respondMutation(w, errNotFound, http.StatusOK, nil)
+		if admitted.commentDeleteErr != nil {
+			respondMutation(w, admitted.commentDeleteErr, http.StatusOK, nil)
 			return
 		}
 		attempt := &discussionAttempt{admitted: admitted, previous: !isIssueRecordsRequest(r)}
