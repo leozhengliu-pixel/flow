@@ -67,7 +67,8 @@ export function browserWebServers(
 export default defineConfig({
   testDir: './e2e',
   testIgnore: standaloneSpecs,
-  timeout: 30_000,
+  // Two copies share a machine's processors in CI. The limit only catches a test that hangs.
+  timeout: Number(process.env.FLOW_E2E_TEST_TIMEOUT ?? 30_000),
   // The regular suite uses Vite's dev server so source-only E2E fixtures stay
   // available. The performance suite opts into the production preview.
   expect: { timeout: process.env.CI ? 10_000 : 5_000 },

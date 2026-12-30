@@ -12,6 +12,7 @@ machine=${1:?usage: browser-tests.sh MACHINE MACHINES}
 machines=${2:?usage: browser-tests.sh MACHINE MACHINES}
 second=${RUNNER_TEMP:?}/browser-copy-2
 mkdir -p "$second"
+export FLOW_E2E_TEST_TIMEOUT=60000
 node ../scripts/ci/browser-lists.mjs "$((machines * 2))" "$second"
 
 FLOW_E2E_PORT_OFFSET=100 \
