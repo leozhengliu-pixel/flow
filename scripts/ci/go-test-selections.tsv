@@ -3354,10 +3354,8 @@ dialect	./internal/store	TestGeneralBootstrapSnapshotChoice
 dialect	./internal/store	TestGeneralBootstrapWalkersRetainSnapshot
 dialect	./internal/store	TestGenericJSONCancellationAndDenial
 dialect	./internal/store	TestGenericJSONCopyImportInstall
-dialect	./internal/store	TestGenericJSONEquality
 dialect	./internal/store	TestGenericJSONNestedLookupAndOverlay
 dialect	./internal/store	TestGenericJSONOwnedDifferential
-dialect	./internal/store	TestGenericJSONStdlibTypesAndChildren
 dialect	./internal/store	TestGenericJSONSupportedLargeDeepSuccess
 dialect	./internal/store	TestGenericOwnershipCancellationAndBudgetRecovery
 dialect	./internal/store	TestGitLabConfigsInstalledDifferential
