@@ -509,8 +509,12 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 		}
 		return result
 	}
-	if op == "edit" || op == "structured" || op == "reaction" {
-		if result.children != 0 || result.comments != 1 || result.subscriptions != 0 {
+	if op == "edit" || op == "structured" || op == "reaction" || op == "delete" {
+		subscriptions := 0
+		if op == "delete" {
+			subscriptions = 2 // Lock before the issue, then verify under the issue lock.
+		}
+		if result.children != 0 || result.comments != 1 || result.subscriptions != subscriptions {
 			t.Fatalf("%s %s %v child counts=%d comments=%d subscriptions=%d", driver, op, size, result.children, result.comments, result.subscriptions)
 		}
 		if result.notices+result.deliveries+result.order+result.history != 0 || result.references != 1 {
@@ -681,12 +685,8 @@ func TestDiscussionFrontierStatements(t *testing.T) {
 	for _, size := range sizes {
 		for _, op := range []string{"edit", "reaction", "delete"} {
 			s := discussionRequest(t, f, nil, db.driver, size, op, 0)
-			wantChildren := 1 + (size.replies+199)/200
-			if op == "edit" || op == "reaction" {
-				wantChildren = 0
-			}
-			if s.children != wantChildren {
-				t.Errorf("%s replies=%d child counts=%d want %d", op, size.replies, s.children, wantChildren)
+			if s.children != 0 {
+				t.Errorf("%s replies=%d child counts=%d want 0", op, size.replies, s.children)
 			}
 			var count int
 			want := 1 + size.replies

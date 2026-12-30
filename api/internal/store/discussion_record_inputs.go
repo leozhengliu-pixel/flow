@@ -22,15 +22,15 @@ type discussionWriteInputs struct {
 	creation *domain.CommentCreateInput
 	event    string
 
-	plainEdit           bool
-	hasAudience         bool
-	split               map[string]bool // Collections stored as rows.
-	subscriptionThreads []string
-	issueRaw            []byte
-	notificationRows    [][]byte
-	reuseInbox          bool
-	notifications       int
-	deliveries          int
+	plainEdit          bool
+	hasAudience        bool
+	split              map[string]bool // Collections stored as rows.
+	subscriptionThread string
+	issueRaw           []byte
+	notificationRows   [][]byte
+	reuseInbox         bool
+	notifications      int
+	deliveries         int
 }
 
 var discussionRecordFields = []string{
@@ -238,15 +238,18 @@ func (r *discussionWriteInputs) loadThread(ctx context.Context, text string, add
 		}
 	}
 	if r.event == "comment.thread_subscription" {
-		chain, _, err := loadCommentAncestors(ctx, a.tx, a.workspace, issueID, target)
+		chain, root, err := loadCommentAncestors(ctx, a.tx, a.workspace, issueID, target)
 		if err != nil {
 			return err
 		}
 		data.Comments[issueID] = chain
-		data.ThreadSubscriptions, err = r.subscriptions(ctx, target, "")
+		data.ThreadSubscriptions, err = r.subscriptions(ctx, root, "")
 		return err
 	}
-	r.rows.targetOnly = r.plainEdit || r.event == "comment.reaction_toggled" || r.mentionsOnly() && !r.write.BuildSummary
+	// persistDiscussion removes replies by parent_id in the same statement
+	// as the target. Neither authorization nor the activity needs their bodies.
+	r.rows.targetOnly = r.event == "comment.deleted" || r.event == "comment.reaction_toggled" ||
+		r.plainEdit || r.mentionsOnly() && !r.write.BuildSummary
 	comments, err := r.rows.loadDiscussionComment(ctx, issueID, target)
 	if err != nil {
 		return err
@@ -275,7 +278,12 @@ func (r *discussionWriteInputs) loadThread(ctx context.Context, text string, add
 		}
 		return nil
 	}
-	if data.ThreadSubscriptions, err = r.subscriptions(ctx, target, ""); err != nil {
+	// Deleting a reply leaves its parent's subscriptions alone.
+	thread := target
+	if r.event != "comment.deleted" {
+		thread = commentCreationRoot(data, issueID, &domain.CommentCreateInput{ParentID: &target})
+	}
+	if data.ThreadSubscriptions, err = r.subscriptions(ctx, thread, ""); err != nil {
 		return err
 	}
 	if !r.notifies() {
@@ -283,7 +291,7 @@ func (r *discussionWriteInputs) loadThread(ctx context.Context, text string, add
 	}
 	// Only replies notify thread participants. Root resolutions still
 	// need the thread's mute states for issue subscribers.
-	watchers := r.creation != nil || commentCreationRoot(data, issueID, &domain.CommentCreateInput{ParentID: &target}) != target
+	watchers := r.creation != nil || thread != target
 	for _, comment := range comments[issueID] {
 		if watchers {
 			if err := add(comment.User.ID); err != nil {
@@ -333,42 +341,34 @@ func (r *discussionWriteInputs) lockSubscriptions(ctx context.Context) ([]domain
 	if r.event == "comment.deleted" {
 		return r.subscriptions(ctx, r.write.CommentID, r.small.lock)
 	}
-	ancestors, _, err := loadCommentAncestors(ctx, r.small.tx, r.small.workspace, r.write.IssueID, r.write.CommentID)
+	_, root, err := loadCommentAncestors(ctx, r.small.tx, r.small.workspace, r.write.IssueID, r.write.CommentID)
 	if err != nil {
 		return nil, err
 	}
-	r.data.Comments = map[string][]domain.Comment{r.write.IssueID: ancestors}
-	return r.subscriptions(ctx, r.write.CommentID, r.small.lock)
+	return r.subscriptions(ctx, root, r.small.lock)
 }
 
-// subscriptions reads the subscriptions of the loaded thread around target.
-func (r *discussionWriteInputs) subscriptions(ctx context.Context, target, lock string) ([]domain.ThreadSubscription, error) {
+func (r *discussionWriteInputs) subscriptions(ctx context.Context, thread, lock string) ([]domain.ThreadSubscription, error) {
 	a, issueID := r.small, r.write.IssueID
-	var threads []string
-	// Deleting a reply leaves its parent's subscriptions alone.
-	if r.event == "comment.deleted" {
-		threads = append(threads, target)
-	} else if root := commentCreationRoot(r.data, issueID, &domain.CommentCreateInput{ParentID: &target}); root != "" {
-		threads = append(threads, root)
+	r.subscriptionThread = thread
+	if thread == "" {
+		return nil, nil
 	}
-	r.subscriptionThreads = threads
 	// The workspace's first subscription can be written after the root was
 	// read. A deletion must still find it, or its row stays behind.
 	if !r.split["threadSubscriptions"] && r.event != "comment.deleted" && !r.notifies() {
 		return nil, nil
 	}
 	var items []domain.ThreadSubscription
-	for _, thread := range threads {
-		if err := r.rawRows(ctx, a.store.commentSubscriptionQuery()+lock, []any{a.workspace, thread}, func(raw []byte) error {
-			var item domain.ThreadSubscription
-			err := unmarshalMetadataRecord(raw, &item)
-			if err == nil && item.IssueID == issueID && item.CommentID == thread {
-				items = append(items, item)
-			}
-			return err
-		}); err != nil {
-			return nil, err
+	if err := r.rawRows(ctx, a.store.commentSubscriptionQuery()+lock, []any{a.workspace, thread}, func(raw []byte) error {
+		var item domain.ThreadSubscription
+		err := unmarshalMetadataRecord(raw, &item)
+		if err == nil && item.IssueID == issueID && item.CommentID == thread {
+			items = append(items, item)
 		}
+		return err
+	}); err != nil {
+		return nil, err
 	}
 	if len(items) != 0 && !r.split["threadSubscriptions"] && r.editsSubscriptions() {
 		// Read the root again before the issue is locked.

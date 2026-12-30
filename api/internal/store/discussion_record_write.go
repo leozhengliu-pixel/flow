@@ -543,7 +543,7 @@ func (r *discussionWriteInputs) persistSubscriptions(ctx context.Context, before
 	return publication, nil
 }
 
-// Match the locked threads against the installed generation. Keep their
+// Match the locked thread against the installed generation. Keep their
 // native order and positions for publication, including an empty selection
 // when creating the first subscription. A concurrent change skips installation.
 func (r *discussionWriteInputs) installedSubscriptions(ctx context.Context, source *metadataLogicalSource, before, next []domain.ThreadSubscription) (installed, updated []domain.ThreadSubscription, ordinals []int, ok bool, err error) {
@@ -553,10 +553,7 @@ func (r *discussionWriteInputs) installedSubscriptions(ctx context.Context, sour
 	read := &issueHotInputs{store: r.owner.store, source: source}
 	r.owner.release = append(r.owner.release, read.close)
 	issues := map[string]bool{r.write.IssueID: true}
-	threads := make(map[string]bool, len(r.subscriptionThreads))
-	for _, id := range r.subscriptionThreads {
-		threads[id] = true
-	}
+	threads := map[string]bool{r.subscriptionThread: true}
 	index, _, _ := metadataLogicalField("threadSubscriptions")
 	ordinals = make([]int, 0, len(before))
 	err = source.fields[index].Children(ctx, func(ordinal reflect.Value, record metadataLogicalNode) error {

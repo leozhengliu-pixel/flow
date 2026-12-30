@@ -10,6 +10,7 @@ import (
 )
 
 func TestCommentDeletionReads(t *testing.T) {
+	useProductionAggregateLookups(t)
 	t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", "0")
 	f := newDiscussionWriteFixture(t)
 	type cost struct {
@@ -25,12 +26,14 @@ func TestCommentDeletionReads(t *testing.T) {
 		edit := op.edit
 		op.edit = func(data *domain.Bootstrap, target domain.Issue) error {
 			got.records = len(data.Issues) + len(data.Comments[target.ID]) + len(data.Users) + len(data.Teams) + len(data.States) + len(data.Labels) + len(data.Projects) + len(data.TeamSettings) + len(data.ThreadSubscriptions)
-			if len(data.Comments[target.ID]) != 2 || len(data.ThreadSubscriptions) != 1 || data.ThreadSubscriptions[0].CommentID != op.comment ||
+			if len(data.Comments[target.ID]) != 1 || data.Comments[target.ID][0].ID != op.comment ||
+				len(data.ThreadSubscriptions) != 1 || data.ThreadSubscriptions[0].CommentID != op.comment ||
 				len(data.NotificationPreferences)+len(data.PushSubscriptions)+len(data.Notifications)+len(data.NotificationDeliveries) != 0 {
 				t.Fatal("unexpected deletion inputs")
 			}
 			return edit(data, target)
 		}
+		defer metadataLogicalSpoolCounting.Store(metadataLogicalSpoolCounting.Load())
 		count := CountMetadataReadsForTesting()
 		start := count()
 		stop := f.view.ObserveMetadataWorkForTesting(func(_, requested int, refused bool) {
@@ -43,6 +46,10 @@ func TestCommentDeletionReads(t *testing.T) {
 		got.decodedBytes = count().DecodedBytes - start.DecodedBytes
 		if err != nil || got.records == 0 || got.reserved == 0 || f.view.WorkspaceMetadataDecodes() != 0 {
 			t.Fatalf("delete %+v: %v", got, err)
+		}
+		comments, err := readContentRecords[domain.Comment](t.Context(), f.view, f.ws, "comment", &issue.ID)
+		if err != nil || len(comments[issue.ID]) != 0 {
+			t.Fatalf("comments left after deletion=%d: %v", len(comments[issue.ID]), err)
 		}
 		activities, err := readContentRecords[domain.ActivityEvent](t.Context(), f.view, f.ws, "activity", &issue.ID)
 		if err != nil || !slices.ContainsFunc(activities[issue.ID], func(a domain.ActivityEvent) bool {
@@ -88,6 +95,15 @@ func TestCommentWriteAudience(t *testing.T) {
 		if _, err := f.db.ExecContext(t.Context(), "INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) VALUES(?,?,?,?,?,?)",
 			f.data.Workspace.ID, f.issues[0].Team.ID, id, "member", formatStoredTime(f.at), domain.TeamMemberOriginInvitation); err != nil {
 			t.Fatal(err)
+		}
+	}
+	for {
+		more, err := f.RepairRecordJournal(t.Context(), f.data.Workspace.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !more {
+			break
 		}
 	}
 	if err := f.MutateWorkspace(WithColdWork(t.Context(), "discussion audience"), f.ws, "test.discussion_audience", "", nil, func(data *domain.Bootstrap) error {
