@@ -156,10 +156,7 @@ func (f scaleTeamCreateFixture) labelRoutesRun(t *testing.T, source string, fiel
 		t.Fatalf("%s: retained metadata work %d", source, service.store.MetadataWorkUsedForTesting())
 	}
 	installed := labelRoutesImage(t, service.store, workspace, fields...)
-	reloaded, err := store.OpenDatabase(f.reader.config)
-	if err != nil {
-		t.Fatal(err)
-	}
+	reloaded := f.comparisonStore(t)
 	fresh := labelRoutesImage(t, reloaded, workspace, fields...)
 	if service.store.BoundedMetadataEnabled() {
 		// The bounded image equals a bounded view loaded from SQL.
@@ -175,9 +172,6 @@ func (f scaleTeamCreateFixture) labelRoutesRun(t *testing.T, source string, fiel
 				t.Errorf("%s: installed %s is not the reloaded one: %s", source, name, policyFirstDifference(want, have))
 			}
 		}
-	}
-	if err := reloaded.Close(); err != nil {
-		t.Fatal(err)
 	}
 	got.Installed = labelRoutesDelta(t, fields, before, installed)
 	got.Reloaded, _ = json.Marshal(fresh)

@@ -182,14 +182,8 @@ func (f scaleTeamCreateFixture) workspaceAccountSettingsRun(t *testing.T, source
 		t.Fatalf("%s: retained metadata work %d", source, service.store.MetadataWorkUsedForTesting())
 	}
 	got.Installed = workspaceAccountSettingsDelta(t, before, oauthMetadataImage(t, service.store, workspace, workspaceAccountSettingsFields...))
-	reloaded, err := store.OpenDatabase(f.reader.config)
-	if err != nil {
-		t.Fatal(err)
-	}
+	reloaded := f.comparisonStore(t)
 	got.Reloaded, _ = json.Marshal(oauthMetadataImage(t, reloaded, workspace, workspaceAccountSettingsFields...))
-	if err := reloaded.Close(); err != nil {
-		t.Fatal(err)
-	}
 	return got, started
 }
 

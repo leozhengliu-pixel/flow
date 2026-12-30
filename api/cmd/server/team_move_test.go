@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,7 +49,8 @@ type scaleTeamMoveOutcome struct {
 
 type scaleTeamMoveFixture struct {
 	*scaleTriageWriterFixture
-	sequence int64
+	sequence        int64
+	comparisonStore func(*testing.T) *store.SQLiteStore
 }
 
 func scaleTeamMoveSetup(t *testing.T) scaleTeamMoveFixture {
@@ -56,6 +58,41 @@ func scaleTeamMoveSetup(t *testing.T) scaleTeamMoveFixture {
 	triage := scaleTriageWriterSetup(t)
 	f := scaleTeamMoveFixture{scaleTriageWriterFixture: &triage}
 	f.sequence = f.currentSequence(t)
+	// Sequential comparisons share a separate pool for this fixture only.
+	// Always rebuild from SQL, even after an unchanged or refused request.
+	var oracle *store.SQLiteStore
+	t.Cleanup(func() {
+		if oracle != nil {
+			if err := oracle.Close(); err != nil {
+				t.Errorf("close comparison store: %v", err)
+			}
+		}
+	})
+	f.comparisonStore = func(t *testing.T) *store.SQLiteStore {
+		t.Helper()
+		if oracle == nil {
+			var err error
+			oracle, err = store.OpenDatabase(triage.reader.config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return oracle
+		}
+		decodes := oracle.WorkspaceMetadataDecodes()
+		var readRoot atomic.Bool
+		ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+			if strings.Contains(query, "FROM workspace_states") {
+				readRoot.Store(true)
+			}
+		})
+		if err := oracle.ReloadWorkspaceFromSQLForTesting(ctx, triage.data.Workspace.URLKey); err != nil {
+			t.Fatal(err)
+		}
+		if !readRoot.Load() || oracle.WorkspaceMetadataDecodes() != decodes {
+			t.Fatal("comparison store did not reload its bounded source from SQL")
+		}
+		return oracle
+	}
 	return f
 }
 
@@ -331,15 +368,8 @@ func (f scaleTeamMoveFixture) run(t *testing.T, source string, call func(*server
 		t.Fatal("bounded team move decoded full metadata or retained work")
 	}
 	got.Installed = f.installed(t, service.store)
-	// A store opened on the same database loads the workspace from SQL.
-	reloaded, err := store.OpenDatabase(f.reader.config)
-	if err != nil {
-		t.Fatal(err)
-	}
+	reloaded := f.comparisonStore(t)
 	got.Reloaded = f.installed(t, reloaded)
-	if err := reloaded.Close(); err != nil {
-		t.Fatal(err)
-	}
 	// Persisted bodies lose NUL (PostgreSQL refuses it); the snapshot keeps
 	// it until the next load.
 	nul := strings.NewReplacer(`\u0000`, "")
