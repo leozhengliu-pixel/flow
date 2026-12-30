@@ -54,8 +54,21 @@ differentials. On main, each shard runs its differential subset from a
 race-enabled binary without atomic coverage instrumentation. The same shard's
 ordinary tests run from a race-enabled, atomic-coverage binary. Pull requests
 run the complete SQLite shard in plain mode with atomic coverage.
-PostgreSQL and MySQL run the complete dialect selection on every covered change
-and contribute their profiles to the API coverage gate.
+PostgreSQL and MySQL run the dialect selection on every covered change and
+contribute their profiles to the API coverage gate. A pull request leaves out
+the slow tests in `scripts/ci/nightly-tests.tsv` whose area it does not touch.
+They still run on SQLite in that pull request, and on all three databases every
+night. Changes to migrations, database dialects, Go modules, or the checks
+themselves leave nothing out. The list holds large-data runs, comparisons with
+an expected result, and limits on cost or query plans. Tests for permissions,
+data loss, or simultaneous edits do not belong in it.
+
+The web unit tests run once in three shards. "Web coverage" merges their results
+and checks the limits for the critical files, the workflow files, and the whole
+source.
+
+Each browser machine runs two copies of the suite side by side
+(`scripts/ci/browser-tests.sh`), each with its own server and database.
 
 The API test binaries are compiled once per package and mode with `go test -c`.
 Every shard downloads the matching binary and selects its assigned tests with
@@ -82,7 +95,9 @@ on shard partitioning.
 | `.github/**`, `scripts/ci/**`, coverage scripts, Dockerfiles, or unknown root paths | Complete graph |
 | `docs/**`, Markdown-only paths | No application jobs |
 
-Pushes to `main`, scheduled runs, manual runs, workflow changes, and unknown
+A push to `main` with exactly the files its merged pull request passed with
+repeats none of these jobs (`scripts/ci/already-tested.sh`). Other pushes to
+`main`, scheduled runs, manual runs, workflow changes, and unknown
 root changes use the complete graph. The nightly schedule is an additional
 full push-style run. It exercises the race API graph, all three databases,
 browser checks, security checks, Helm tests, and packaging checks regardless of

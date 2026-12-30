@@ -46,3 +46,15 @@ it('uses the same isolated database path for cleanup and the browser API', async
   expect(server.command).toContain('rm -f "$FLOW_E2E_DATABASE_PATH"')
   expect(server.command).toContain('FLOW_DATABASE_PATH="$FLOW_E2E_DATABASE_PATH"')
 })
+
+it('gives a second copy on the same machine its own servers', async () => {
+  vi.stubEnv('FLOW_E2E_PORT_OFFSET', '100')
+  for (const name of ['FLOW_MOBILE_BASE_URL', 'FLOW_E2E_API_URL', 'FLOW_MOBILE_API', 'FLOW_MOBILE_API_URL']) vi.stubEnv(name, undefined)
+  vi.resetModules()
+  const { default: config } = await import('./playwright.config')
+  const servers = Array.isArray(config.webServer) ? config.webServer : [config.webServer]
+  expect(config.use?.baseURL).toBe('http://127.0.0.1:4273')
+  expect(servers.map(server => server?.url)).toEqual(['http://127.0.0.1:4290/health', 'http://127.0.0.1:4280/api/health', 'http://127.0.0.1:4273'])
+  expect(process.env.FLOW_MOBILE_BASE_URL).toBe('http://127.0.0.1:4273')
+  expect(process.env.FLOW_E2E_API_URL).toBe('http://127.0.0.1:4280')
+})
