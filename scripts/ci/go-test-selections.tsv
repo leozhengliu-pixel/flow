@@ -2068,6 +2068,7 @@ dialect	./cmd/server	TestScaleIssueCommentCreationLoad
 dialect	./cmd/server	TestScaleIssueEditorDescriptionStateReadsCRDT
 dialect	./cmd/server	TestScaleIssueLabelConnectionDifferential
 dialect	./cmd/server	TestScaleIssueLabelConnectionWorkBudget
+dialect	./cmd/server	TestScaleIssueUpdateComparisonReload
 dialect	./cmd/server	TestScaleIssueUpdateConcurrentSameIssue
 dialect	./cmd/server	TestScaleIssueUpdateFieldsGolden
 dialect	./cmd/server	TestScaleIssueUpdateInlineCollections

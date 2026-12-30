@@ -112,14 +112,8 @@ func (f scaleTeamCreateFixture) coldWritersRun(t *testing.T, source string, fiel
 	}
 	got.Installed = oauthMetadataImage(t, service.store, workspace, fields...)
 	if service.store.BoundedMetadataEnabled() {
-		reloaded, err := store.OpenDatabase(f.reader.config)
-		if err != nil {
-			t.Fatal(err)
-		}
+		reloaded := f.comparisonStore(t)
 		fresh := oauthMetadataImage(t, reloaded, workspace, fields...)
-		if err := reloaded.Close(); err != nil {
-			t.Fatal(err)
-		}
 		for _, name := range fields {
 			want, have := scaleTriageNormalize(t, fresh[name], started), scaleTriageNormalize(t, got.Installed[name], started)
 			if want != have {
