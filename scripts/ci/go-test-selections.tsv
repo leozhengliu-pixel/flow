@@ -2828,7 +2828,6 @@ dialect	./internal/store	TestAggregateMapAmbiguity
 dialect	./internal/store	TestAggregateOverlayDifferential
 dialect	./internal/store	TestAggregatePublicationAdmission
 dialect	./internal/store	TestAggregatePublicationConcurrentOwnership
-dialect	./internal/store	TestAggregatePublicationDifferential
 dialect	./internal/store	TestAggregatePublicationPayloadShapesAndWinnerPrecedence
 dialect	./internal/store	TestAggregatePublicationQuotaCancellationAndIO
 dialect	./internal/store	TestAggregateRejectLargeUnrelatedID
@@ -3355,10 +3354,8 @@ dialect	./internal/store	TestGeneralBootstrapSnapshotChoice
 dialect	./internal/store	TestGeneralBootstrapWalkersRetainSnapshot
 dialect	./internal/store	TestGenericJSONCancellationAndDenial
 dialect	./internal/store	TestGenericJSONCopyImportInstall
-dialect	./internal/store	TestGenericJSONEquality
 dialect	./internal/store	TestGenericJSONNestedLookupAndOverlay
 dialect	./internal/store	TestGenericJSONOwnedDifferential
-dialect	./internal/store	TestGenericJSONStdlibTypesAndChildren
 dialect	./internal/store	TestGenericJSONSupportedLargeDeepSuccess
 dialect	./internal/store	TestGenericOwnershipCancellationAndBudgetRecovery
 dialect	./internal/store	TestGitLabConfigsInstalledDifferential
@@ -3442,7 +3439,6 @@ dialect	./internal/store	TestIntegrationCanonicalReceiptConstructor
 dialect	./internal/store	TestIntegrationCatalogPages
 dialect	./internal/store	TestIntegrationClosedStreamGuards
 dialect	./internal/store	TestIntegrationDeliveryConflictRefreshMarksBehindOnPeerChange
-dialect	./internal/store	TestIntegrationEveryLargeString
 dialect	./internal/store	TestIntegrationInvalidBeforeTime
 dialect	./internal/store	TestIntegrationLoadedDefaultsAndIgnoredFields
 dialect	./internal/store	TestIntegrationNormalization
@@ -3609,7 +3605,6 @@ dialect	./internal/store	TestIssueFinalPointReads
 dialect	./internal/store	TestIssueFrameCompareAboveWorkspaceRootCap
 dialect	./internal/store	TestIssueFrameCompareDifferential
 dialect	./internal/store	TestIssueFrameCompareFailureAndRelease
-dialect	./internal/store	TestIssueFrameCompareLargeEditor
 dialect	./internal/store	TestIssueFrameScanCancellationIOAndChangedSize
 dialect	./internal/store	TestIssueFrameScanOracleAndPhysicalOrder
 dialect	./internal/store	TestIssueFrameScanSupportedEditorRow
@@ -4900,7 +4895,6 @@ dialect	./internal/store	TestScaleHotOAuthLogoWarmAndReloaded
 dialect	./internal/store	TestScaleHotPulseGroupBoundsAndInstalledGeneration
 dialect	./internal/store	TestScaleHotPulseGroupNativeOwnership
 dialect	./internal/store	TestScaleHotPulseGroupScheduleProjection
-dialect	./internal/store	TestScaleHotPulseGroupUpdateBodyScaling
 dialect	./internal/store	TestScaleHotPulseGroupWarmReload
 dialect	./internal/store	TestScaleHotPulseGroupWireTimestamps
 dialect	./internal/store	TestScaleHotReviewReferenceInstalled
@@ -5405,7 +5399,6 @@ dialect	./internal/store	TestTypedAttachmentCheckpointIdentity
 dialect	./internal/store	TestTypedAttachmentDifferential
 dialect	./internal/store	TestTypedAttachmentImportedIdentity
 dialect	./internal/store	TestTypedAttachmentJSONSemantics
-dialect	./internal/store	TestTypedResultExactEncodingPreflight
 dialect	./internal/store	TestTypedSyncRequestVisitor
 dialect	./internal/store	TestTypedWindowDecodeAdmission
 dialect	./internal/store	TestUnpublishedFirstLoad
@@ -5660,4 +5653,11 @@ race-nocover	./cmd/server	TestDefaultColdRouteTable
 race-nocover	./cmd/server	TestHotEntriesReachNoLegacyView
 race-nocover	./cmd/server	TestStoreWrapperHotBoundaries
 race-nocover	./cmd/server	TestWriteChainHotBoundaries
+race-nocover	./internal/store	TestAggregatePublicationDifferential
+race-nocover	./internal/store	TestGenericJSONEquality
+race-nocover	./internal/store	TestGenericJSONStdlibTypesAndChildren
+race-nocover	./internal/store	TestIntegrationEveryLargeString
+race-nocover	./internal/store	TestIssueFrameCompareLargeEditor
 race-nocover	./internal/store	TestProjectProgressFullIssueWriteReadBudgetLargeWorkspace
+race-nocover	./internal/store	TestScaleHotPulseGroupUpdateBodyScaling
+race-nocover	./internal/store	TestTypedResultExactEncodingPreflight
