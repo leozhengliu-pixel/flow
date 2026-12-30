@@ -1,5 +1,9 @@
 {
-  "race": { "./cmd/server": 40, "./internal/store": 20 },
+  "race": { "./cmd/server": 58, "./internal/store": 24 },
+  "racePlan": {
+    "./cmd/server": { "overheadSeconds": 42, "unmeasuredSeconds": 24.79 },
+    "./internal/store": { "overheadSeconds": 36, "unmeasuredSeconds": 10.67 }
+  },
   "plain": { "./cmd/server": 10, "./internal/store": 5 },
   "mysql": { "./cmd/server": 18 },
   "dialect": { "./cmd/server": 12, "./internal/store": 6 }

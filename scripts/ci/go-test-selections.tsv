@@ -5636,9 +5636,6 @@ mysql-capture	./internal/store	TestScaleUnreadyJournalPreservesLegacyRecords
 mysql-capture	./internal/store	TestScaleUsageTelemetryDoesNotRevoke
 mysql-capture	./internal/store	TestWorkflowDeletionRechecksParentChain
 mysql-capture	./internal/store	TestWorkspaceAuthorizationEpochScope
-race-alone	./cmd/server	TestIssueDeleteSelectionContentPeak
-race-alone	./cmd/server	TestLargeDocumentFullSaveWithoutCheckpoints
-race-alone	./cmd/server	TestTriageSuggestionListReorderBulkReloadedGolden
 race-nocover	./cmd/server	TestBackgroundColdContext
 race-nocover	./cmd/server	TestBackgroundColdWork
 race-nocover	./cmd/server	TestDefaultColdRouteTable
