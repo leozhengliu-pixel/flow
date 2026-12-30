@@ -85,8 +85,8 @@ func TestCommentDeletionOwnAndForeign(t *testing.T) {
 				w := httptest.NewRecorder()
 				f.host.Config.Handler.ServeHTTP(w, r)
 				delta := commentAuthorityDiscussionHolds() - holds
-				if w.Code != status || !ordinary && (status == http.StatusNoContent && !writer || delta != 0) ||
-					ordinary && status == http.StatusNoContent && delta == 0 {
+				wantOrdinary := ordinary && status == http.StatusNoContent
+				if w.Code != status || (delta > 0) != wantOrdinary || !ordinary && status == http.StatusNoContent && !writer {
 					t.Fatalf("delete status=%d want=%d record writer=%t ordinary holds=%d", w.Code, status, writer, delta)
 				}
 			}
@@ -161,5 +161,12 @@ func TestCommentDeletionOwnAndForeign(t *testing.T) {
 		check(http.MethodPatch, "", map[string]string{"body": "Hello @Morgan"}, a.ID+"/mentions", b.ID+"/mentions")
 		check(http.MethodPatch, "", map[string]bool{"resolved": true}, a.ID+"/mentions", b.ID+"/mentions", f.data.Viewer.ID+"/comments")
 		check(http.MethodPost, "/reactions", map[string]string{"emoji": "like"})
+		// Address the same row through the ordinary writer and compare the
+		// committed increments, including merges into the existing groups.
+		url = f.host.URL + "/api/issue-records/" + issue.Identifier + "/comments"
+		check(http.MethodPatch, "", map[string]string{"body": "Again @Morgan"}, a.ID+"/mentions", b.ID+"/mentions")
+		check(http.MethodPatch, "", map[string]bool{"resolved": false}, a.ID+"/mentions", b.ID+"/mentions", f.data.Viewer.ID+"/comments")
+		check(http.MethodPost, "/reactions", map[string]string{"emoji": "like"})
+		check(http.MethodPatch, "", map[string]string{"body": "Plain"})
 	})
 }

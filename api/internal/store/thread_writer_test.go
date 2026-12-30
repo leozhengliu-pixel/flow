@@ -47,6 +47,12 @@ func threadWriterSeed(t *testing.T, f scaleFixture, issue domain.Issue, at time.
 		last := foreign
 		last.ID += "-last"
 		data.ThreadSubscriptions = []domain.ThreadSubscription{foreign, first, duplicate, last}
+		if mode != "" {
+			// The two selected occurrences have a different thread between them.
+			other := first
+			other.ID, other.CommentID = issue.ID+"-other-watch", issue.ID+"-other-root"
+			data.ThreadSubscriptions = slices.Insert(data.ThreadSubscriptions, 2, other)
+		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -119,6 +125,16 @@ func TestThreadWriterDifferential(t *testing.T) {
 						err = repo.MutateWorkspace(mutationCtx, workspace, "comment.thread_subscription", issue.ID, map[string]string{"commentId": issue.ID + "-reply", "state": state}, func(data *domain.Bootstrap) error {
 							got.Calls++
 							captured = data
+							if scoped && bounded {
+								if len(data.ThreadSubscriptions) == 0 || len(data.NotificationPreferences)+len(data.PushSubscriptions)+len(data.IssueSLAs)+len(data.Notifications)+len(data.NotificationDeliveries) != 0 {
+									t.Fatal("unexpected subscription inputs")
+								}
+								for _, item := range data.ThreadSubscriptions {
+									if item.CommentID != issue.ID+"-root" {
+										t.Fatal("subscription callback received another thread")
+									}
+								}
+							}
 							root, ok := threadWriterRoot(data.Comments[issue.ID], issue.ID+"-reply")
 							if !ok || root != issue.ID+"-root" {
 								t.Fatal("thread callback lost its exact ancestor chain")

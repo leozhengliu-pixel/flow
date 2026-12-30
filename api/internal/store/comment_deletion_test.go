@@ -159,8 +159,8 @@ func TestCommentWriteAudience(t *testing.T) {
 					}
 				}
 				if op.event == "comment.reaction_toggled" {
-					if i == 1 && len(data.Comments[target.ID]) != 1 {
-						t.Error("reaction loaded other comments")
+					if len(data.Comments[target.ID]) != 1 || len(data.ThreadSubscriptions)+len(data.NotificationPreferences)+len(data.PushSubscriptions)+len(data.Notifications)+len(data.NotificationDeliveries) != 0 {
+						t.Error("unexpected reaction inputs")
 					}
 					return edit(data, target)
 				}
