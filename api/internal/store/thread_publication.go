@@ -12,7 +12,7 @@ type discussionThreadTargetKey struct{}
 // The legacy scoped callback edits native occurrences. Canonical rows still
 // merge by ID, but that must not collapse duplicate installed occurrences.
 func (s *SQLiteStore) prepareDiscussionThreadPublication(ctx context.Context, tx *sqlTx, workspace string, source *metadataLogicalSource, before, next []domain.ThreadSubscription, issueID string, baseStamp copyStamp, exact bool) (*metadataLogicalPublication, error) {
-	candidate, err := s.discussionThreadPostimage(ctx, source, before, next, issueID)
+	candidate, err := s.discussionThreadPostimage(ctx, source, before, next, issueID, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -29,7 +29,7 @@ func (s *SQLiteStore) prepareDiscussionThreadPublication(ctx context.Context, tx
 	return publication, err
 }
 
-func (s *SQLiteStore) discussionThreadPostimage(ctx context.Context, source *metadataLogicalSource, before, next []domain.ThreadSubscription, issueID string) (*metadataLogicalSource, error) {
+func (s *SQLiteStore) discussionThreadPostimage(ctx context.Context, source *metadataLogicalSource, before, next []domain.ThreadSubscription, issueID string, ordinals []int) (*metadataLogicalSource, error) {
 	if source == nil {
 		return nil, ErrBoundedMetadataCoverage
 	}
@@ -46,26 +46,28 @@ func (s *SQLiteStore) discussionThreadPostimage(ctx context.Context, source *met
 	if err := input.reserve(ctx, uint64(len(before))*16+4096); err != nil {
 		return nil, err
 	}
-	read := &legacyDiscussionInputs{input: input, ResourceKey: issueID}
+	read := &legacyDiscussionInputs{input: input, ResourceKey: issueID, ThreadSubscriptionOrdinals: ordinals}
 	index, _, _ := metadataLogicalField("threadSubscriptions")
 	base := source.fields[index]
-	err := base.Children(ctx, func(ordinal reflect.Value, record metadataLogicalNode) error {
-		value, err := issueHotField(ctx, record, "IssueID")
+	if ordinals == nil {
+		err := base.Children(ctx, func(ordinal reflect.Value, record metadataLogicalNode) error {
+			value, err := issueHotField(ctx, record, "IssueID")
+			if err != nil {
+				return err
+			}
+			selected, err := value.StringEqual(ctx, issueID)
+			if err != nil || !selected {
+				return err
+			}
+			if len(read.ThreadSubscriptionOrdinals) >= len(before) {
+				return ErrBoundedMetadataCoverage
+			}
+			read.ThreadSubscriptionOrdinals = append(read.ThreadSubscriptionOrdinals, int(ordinal.Int()))
+			return nil
+		})
 		if err != nil {
-			return err
+			return nil, err
 		}
-		selected, err := value.StringEqual(ctx, issueID)
-		if err != nil || !selected {
-			return err
-		}
-		if len(read.ThreadSubscriptionOrdinals) >= len(before) {
-			return ErrBoundedMetadataCoverage
-		}
-		read.ThreadSubscriptionOrdinals = append(read.ThreadSubscriptionOrdinals, int(ordinal.Int()))
-		return nil
-	})
-	if err != nil {
-		return nil, err
 	}
 	if len(read.ThreadSubscriptionOrdinals) != len(before) {
 		return nil, ErrBoundedMetadataCoverage

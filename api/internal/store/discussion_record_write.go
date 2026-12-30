@@ -516,11 +516,11 @@ func (r *discussionWriteInputs) persistSubscriptions(ctx context.Context, before
 	if source.Stamp() != r.small.base || source.behind.Load() {
 		return nil, nil
 	}
-	installed, updated, ok, err := r.installedSubscriptions(ctx, source, before, next)
+	installed, updated, ordinals, ok, err := r.installedSubscriptions(ctx, source, before, next)
 	if err != nil || !ok {
 		return nil, err
 	}
-	candidate, err := s.discussionThreadPostimage(ctx, source, installed, updated, r.write.IssueID)
+	candidate, err := s.discussionThreadPostimage(ctx, source, installed, updated, r.write.IssueID, ordinals)
 	if err != nil {
 		return nil, err
 	}
@@ -534,52 +534,52 @@ func (r *discussionWriteInputs) persistSubscriptions(ctx context.Context, before
 	return publication, nil
 }
 
-// installedSubscriptions replays the change on every subscription the image
-// holds for this issue: its postimage selects them by issue. ok is false when
-// the image no longer matches the thread rows read under READ COMMITTED.
-func (r *discussionWriteInputs) installedSubscriptions(ctx context.Context, source *metadataLogicalSource, before, next []domain.ThreadSubscription) (installed, updated []domain.ThreadSubscription, ok bool, err error) {
+// Match the locked threads against the installed generation. Keep their
+// native order and positions for publication, including an empty selection
+// when creating the first subscription. A concurrent change skips installation.
+func (r *discussionWriteInputs) installedSubscriptions(ctx context.Context, source *metadataLogicalSource, before, next []domain.ThreadSubscription) (installed, updated []domain.ThreadSubscription, ordinals []int, ok bool, err error) {
 	if err := source.Retain(); err != nil {
-		return nil, nil, false, err
+		return nil, nil, nil, false, err
 	}
 	read := &issueHotInputs{store: r.owner.store, source: source}
 	r.owner.release = append(r.owner.release, read.close)
 	issues := map[string]bool{r.write.IssueID: true}
-	if err := read.selectSlice(ctx, "threadSubscriptions", func(record metadataLogicalNode) (bool, error) {
-		return issueHotMatches(ctx, record, "IssueID", issues)
-	}); err != nil {
-		return nil, nil, false, err
+	threads := make(map[string]bool, len(r.subscriptionThreads))
+	for _, id := range r.subscriptionThreads {
+		threads[id] = true
+	}
+	index, _, _ := metadataLogicalField("threadSubscriptions")
+	ordinals = make([]int, 0, len(before))
+	err = source.fields[index].Children(ctx, func(ordinal reflect.Value, record metadataLogicalNode) error {
+		if match, err := issueHotMatches(ctx, record, "CommentID", threads); err != nil || !match {
+			return err
+		}
+		if match, err := issueHotMatches(ctx, record, "IssueID", issues); err != nil || !match {
+			return err
+		}
+		ordinals = append(ordinals, int(ordinal.Int()))
+		return read.appendSelected(ctx, index, []metadataLogicalIndexed{{node: record}})
+	})
+	if err != nil {
+		return nil, nil, nil, false, err
 	}
 	installed = read.data.ThreadSubscriptions
-	var current []domain.ThreadSubscription
-	for _, item := range installed {
-		if slices.Contains(r.subscriptionThreads, item.CommentID) {
-			current = append(current, item)
-		}
-	}
 	byID := func(a, b domain.ThreadSubscription) int { return strings.Compare(a.ID, b.ID) }
-	slices.SortFunc(current, byID)
-	if len(current) != len(before) || len(before) > 0 && !reflect.DeepEqual(current, slices.SortedFunc(slices.Values(before), byID)) {
-		return nil, nil, false, nil
+	if len(installed) != len(before) || len(before) > 0 && !reflect.DeepEqual(slices.SortedFunc(slices.Values(installed), byID), before) {
+		return nil, nil, nil, false, nil
 	}
 	values := make(map[string]domain.ThreadSubscription, len(next))
 	for _, item := range next {
 		values[item.ID] = item
 	}
-	loaded := make(map[string]bool, len(before))
-	for _, item := range before {
-		loaded[item.ID] = true
-	}
 	for _, item := range installed {
 		if value, found := values[item.ID]; found {
-			item = value
 			delete(values, item.ID)
-		} else if loaded[item.ID] {
-			continue
+			updated = append(updated, value)
 		}
-		updated = append(updated, item)
 	}
 	for _, id := range slices.Sorted(maps.Keys(values)) {
 		updated = append(updated, values[id])
 	}
-	return installed, updated, true, nil
+	return installed, updated, ordinals, true, nil
 }
