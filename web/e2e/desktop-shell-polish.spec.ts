@@ -65,9 +65,9 @@ test('uses the desktop composer glyphs, bright team text and an undivided footer
 })
 
 test('preserves the compact composer glyphs below the desktop breakpoint', async ({ page, issueRoute }) => {
-  for (const width of [375, 390, 880]) {
+  for (const [index, width] of [375, 390, 880].entries()) {
     await page.setViewportSize({ width, height: 900 })
-    await page.goto(issueRoute)
+    if (index === 0) await page.goto(issueRoute)
     await expect(page.locator('[data-content-view-header]')).toBeVisible()
     await page.keyboard.press('c')
     const composer = page.locator('[data-flow-motion="create"]')

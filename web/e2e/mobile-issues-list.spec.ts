@@ -1,6 +1,15 @@
-import { expect } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
 import { test } from './workspace-fixture'
+import { waitForEntrance } from './wait-for-motion'
 import type { BootstrapData } from '../src/types/flow'
+
+async function chooseGrouping(page: Page, name: string) {
+  const grouping = page.locator('[role="dialog"][aria-label="Display options"] button[aria-label="Grouping"]')
+  await grouping.click()
+  await page.getByRole('option', { name, exact: true }).click()
+  await expect(grouping).toContainText(name)
+  await expect(grouping).toHaveAttribute('aria-expanded', 'false')
+}
 
 for (const viewport of [{ width: 390, height: 844 }, { width: 375, height: 667 }]) {
   test.describe(`phone triage ${viewport.width}`, () => {
@@ -384,11 +393,7 @@ test.describe('mobile Created tab', () => {
     await page.goto(`/${workspaceKey}/my-issues/created`)
     await expect(page.locator('main').first()).toBeVisible()
     await page.getByRole('button', { name: 'Display options', exact: true }).click()
-    await page.waitForTimeout(200)
-    await page.locator('[role="dialog"][aria-label="Display options"] button[aria-label="Grouping"]').click()
-    await page.waitForTimeout(200)
-    await page.getByRole('option', { name: 'No grouping', exact: true }).click()
-    await page.waitForTimeout(300)
+    await chooseGrouping(page, 'No grouping')
     await page.keyboard.press('Escape')
     await expect(page.locator('[data-my-issues-surface] [class*="groupHeader"]').first()).toBeHidden()
     const row = page.locator('[data-my-issues-surface] a[data-issue-row-id]').first()
@@ -432,14 +437,10 @@ test.describe('mobile Subscribed tab', () => {
     await page.goto(`/${workspaceKey}/my-issues/subscribed`)
     await expect(page.locator('main').first()).toBeVisible()
     await page.getByRole('button', { name: 'Display options', exact: true }).click()
-    await page.waitForTimeout(200)
-    await page.locator('[role="dialog"][aria-label="Display options"] button[aria-label="Grouping"]').click()
-    await page.waitForTimeout(200)
-    await page.getByRole('option', { name: 'No grouping', exact: true }).click()
-    await page.waitForTimeout(200)
+    await chooseGrouping(page, 'No grouping')
     await page.getByRole('combobox', { name: 'Nested sub-issues', exact: true }).click()
     await page.getByRole('option', { name: 'Show all', exact: true }).click()
-    await page.waitForTimeout(200)
+    await expect(page.getByRole('combobox', { name: 'Nested sub-issues', exact: true })).toContainText('Show all')
     await page.keyboard.press('Escape')
     await expect(page.locator('[data-my-issues-surface] [class*="groupHeader"]').first()).toBeHidden()
     const surface = page.locator('[data-my-issues-surface]')
@@ -479,9 +480,9 @@ test.describe('mobile Activity tab', () => {
     await page.goto(`/${workspaceKey}/my-issues/activity`)
     await expect(page.locator('main').first()).toBeVisible()
     await page.getByRole('button', { name: 'Display options', exact: true }).click()
-    await page.waitForTimeout(200)
     const displayPanel = page.getByRole('dialog', { name: 'Display options' })
     await expect(displayPanel).toBeVisible()
+    await waitForEntrance(displayPanel)
     expect((await displayPanel.boundingBox())?.width).toBeCloseTo(301, 0)
     expect((await displayPanel.boundingBox())?.height).toBeCloseTo(478, 0)
     await expect(displayPanel.getByRole('tab', { name: 'List', exact: true })).toHaveAttribute('aria-selected', 'true')
@@ -490,11 +491,7 @@ test.describe('mobile Activity tab', () => {
     await expect(displayPanel.locator('button[aria-label="Nested sub-issues"]')).toContainText('Show matching')
     await page.keyboard.press('Escape')
     await page.getByRole('button', { name: 'Display options', exact: true }).click()
-    await page.waitForTimeout(200)
-    await page.locator('[role="dialog"][aria-label="Display options"] button[aria-label="Grouping"]').click()
-    await page.waitForTimeout(200)
-    await page.getByRole('option', { name: 'My activity', exact: true }).click()
-    await page.waitForTimeout(300)
+    await chooseGrouping(page, 'My activity')
     await page.keyboard.press('Escape')
     const surface = page.locator('[data-my-issues-surface]')
     const header = surface.locator('[class*="groupHeader"]').first()
@@ -551,7 +548,6 @@ test.describe('mobile Assigned details panel', () => {
     await page.goto(`/${workspaceKey}/my-issues/assigned`)
     await expect(page.locator('main').first()).toBeVisible()
     await page.getByRole('button', { name: 'Open details', exact: true }).click()
-    await page.waitForTimeout(500)
 
     const scrim = page.locator('[data-testid="my-issues-details-scrim"]')
     await expect(scrim).toBeVisible()
@@ -559,6 +555,7 @@ test.describe('mobile Assigned details panel', () => {
     const drawer = page.locator('[data-testid="my-issues-details-drawer"]')
     await expect(drawer).toBeVisible()
     const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
+    await waitForEntrance(drawer)
     const drawerBox = await drawer.boundingBox()
     expect(drawerBox?.x).toBeCloseTo(viewport.width - 350, 0)
     expect(drawerBox?.width).toBeCloseTo(350, 0)

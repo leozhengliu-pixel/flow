@@ -48,7 +48,6 @@ test('navigation pickers open real entities and sequence shortcuts do not become
   await expect(header.getByRole('button', { name: 'New issue', exact: true })).toBeVisible()
   await expect(header.getByRole('switch', { name: 'Add to favorites', exact: true })).toBeVisible()
   await expect(header.getByRole('link', { name: 'Setup team notifications', exact: true })).toBeVisible()
-  await page.waitForTimeout(500)
   if (process.env.FLOW_CI_SHOTS) await page.screenshot({ path: `${process.env.FLOW_CI_SHOTS}/shell-topbar.png`, animations: 'disabled' })
 })
 
@@ -102,7 +101,6 @@ test('command queries, expanded shortcut help and performance reporting remain f
   await palette.locator('[cmdk-input]').fill('pro')
   await expect(palette.getByRole('option', { name: /^Create new project…/ })).toBeVisible()
   await expect(palette.getByRole('option', { name: /^Open project…/ })).toBeVisible()
-  await page.waitForTimeout(500)
   if (process.env.FLOW_CI_SHOTS) await page.screenshot({ path: `${process.env.FLOW_CI_SHOTS}/shell-commands.png`, animations: 'disabled' })
   await page.keyboard.press('Escape')
   await page.keyboard.press('ControlOrMeta+/')
@@ -110,7 +108,6 @@ test('command queries, expanded shortcut help and performance reporting remain f
   await expect(help.getByText('Save or submit', { exact: true })).toBeVisible()
   await help.getByRole('textbox', { name: 'Search shortcuts', exact: true }).fill('Assign issue to user')
   await expect(help.getByText('Assign issue to user', { exact: true })).toBeVisible()
-  await page.waitForTimeout(500)
   if (process.env.FLOW_CI_SHOTS) await page.screenshot({ path: `${process.env.FLOW_CI_SHOTS}/shell-shortcuts.png`, animations: 'disabled' })
   await page.keyboard.press('Escape')
   await expect(help).toHaveCount(0)

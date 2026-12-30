@@ -1,5 +1,6 @@
 import { expect } from '@playwright/test'
 import { test } from './workspace-fixture'
+import { waitForEntrance } from './wait-for-motion'
 
 // The person card sits on device-pixel positions (a left edge on a half pixel at a real scale of 2) and the reference text widths need the
 // subpixel text positioning of a real Mac browser, so this file runs at the browser's own scale factor with the same text flags as
@@ -18,7 +19,7 @@ test('the person card has the reference card measurements: a 32px avatar, 13px n
   await trigger.hover()
   const card = page.locator('.assignee-person-surface')
   await expect(card).toBeVisible()
-  await page.waitForTimeout(400)
+  await waitForEntrance(card)
   const measured = await card.evaluate(root => {
     const box = (el: Element) => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height } }
     const style = (el: Element, ...props: string[]) => Object.fromEntries(props.map(prop => [prop, getComputedStyle(el).getPropertyValue(prop)]))
@@ -63,7 +64,7 @@ test('an activity avatar opens the person card above it, 8px away and aligned wi
   await trigger.hover()
   const card = page.locator('.assignee-person-surface')
   await expect(card).toBeVisible()
-  await page.waitForTimeout(400)
+  await waitForEntrance(card)
   const triggerBox = (await trigger.boundingBox())!
   const cardBox = (await card.boundingBox())!
   expect([triggerBox.width, triggerBox.height]).toEqual([14, 14])

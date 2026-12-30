@@ -12,18 +12,19 @@ machine=${1:?usage: browser-tests.sh MACHINE MACHINES}
 machines=${2:?usage: browser-tests.sh MACHINE MACHINES}
 second=${RUNNER_TEMP:?}/browser-copy-2
 mkdir -p "$second"
+node ../scripts/ci/browser-lists.mjs "$((machines * 2))" "$second"
 
 FLOW_E2E_PORT_OFFSET=100 \
   FLOW_E2E_DATABASE_PATH=$second/flow-e2e.db \
   FLOW_E2E_API_LOG=$second/flow-e2e-api.log \
   VITE_CACHE_DIR=$second/vite \
   PLAYWRIGHT_HTML_OUTPUT_DIR=$second/report \
-  npm run test:e2e -- --shard="$((machine + machines))/$((machines * 2))" --output="$second/results" \
+  npm run test:e2e -- --test-list="$second/copy-$((machine + machines)).txt" --output="$second/results" \
   > "$second/output.log" 2>&1 &
 pid=$!
 
 first=0
-npm run test:e2e -- --shard="$machine/$((machines * 2))" || first=$?
+npm run test:e2e -- --test-list="$second/copy-$machine.txt" || first=$?
 other=0
 wait "$pid" || other=$?
 
