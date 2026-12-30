@@ -224,3 +224,45 @@ func TestSyncWindowChangesDeliveryRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestSyncLocalIssueRecordsDuringPeerLag(t *testing.T) {
+	enableLocalStoreShadowTest(t)
+	p := newBrowserPeer(t)
+	ws := p.data.Workspace
+	member, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Reader", idgen.New("page-")+"@example.test", "member", p.data.Teams[0].ID)
+	handler := holdBrowserPeer(t, p)
+	create := func(title string) domain.Issue {
+		t.Helper()
+		return authRequest[domain.Issue](t, p.admin, http.MethodPost, p.host.URL+"/api/issue-records",
+			map[string]string{"title": title, "teamId": p.data.Teams[0].ID}, ws.URLKey, http.StatusCreated)
+	}
+	issue := create("Current issue page")
+	get := func(h http.Handler, path string) *httptest.ResponseRecorder {
+		t.Helper()
+		return browserPeerGET(t, p, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.Header.Set(localStoreHeader, user.ID)
+			h.ServeHTTP(w, r)
+		}), member, path)
+	}
+	query := "?surface=local-store&mode=issues&workspaceId=" + ws.ID
+	manifest := decodeRecorder[struct{ AuthzEpoch, Revision string }](t, get(handler, "/api/sync/manifest"+query+"&counts=1&onStale=reset"), http.StatusOK)
+	path := "/api/sync/records" + query + "&kind=issues&authzEpoch=" + url.QueryEscape(manifest.AuthzEpoch) +
+		"&revision=" + url.QueryEscape(manifest.Revision) + "&onStale=reset&limit=100"
+	want, got := get(p.host.Config.Handler, path), get(handler, path)
+	page := decodeRecorder[store.RecordPage](t, got, http.StatusOK)
+	if want.Code != http.StatusOK || !bytes.Equal(want.Body.Bytes(), got.Body.Bytes()) || page.Revision != manifest.Revision ||
+		page.AuthzEpoch != manifest.AuthzEpoch || !strings.Contains(got.Body.String(), issue.ID) {
+		t.Fatal("issue page differs from the installed server or its manifest")
+	}
+	create("Next checkpoint")
+	reset := decodeRecorder[struct {
+		ResyncRequired bool
+		Items          []store.MetadataRecord
+	}](t, get(handler, path), http.StatusOK)
+	if !reset.ResyncRequired || len(reset.Items) != 0 {
+		t.Fatal("a superseded checkpoint must restart without items")
+	}
+	revokeBrowserPeerRead(t, p, member, user, "/api/sync/records", path, func(w http.ResponseWriter, r *http.Request) {
+		p.peer.writeSyncJSON(w, r, page, store.MetadataRecordPageMaxBytes)
+	}, issue.ID)
+}

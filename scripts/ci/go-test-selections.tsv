@@ -2380,6 +2380,7 @@ dialect	./cmd/server	TestSyncChangesSnapshotInput
 dialect	./cmd/server	TestSyncChangesSnapshotUndeliverableEdit
 dialect	./cmd/server	TestSyncClassicWireWithRequiredJournal
 dialect	./cmd/server	TestSyncLocalIssueChangesDuringPeerLag
+dialect	./cmd/server	TestSyncLocalIssueRecordsDuringPeerLag
 dialect	./cmd/server	TestSyncManifestDuringPeerLag
 dialect	./cmd/server	TestSyncManifestStatusSnapshot
 dialect	./cmd/server	TestSyncManifestWithUncoveredWriter
