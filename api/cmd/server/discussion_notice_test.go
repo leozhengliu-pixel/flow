@@ -285,6 +285,11 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 		}
 	}()
 	ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		// The session notes at most once a minute that it was used. A slow
+		// machine passes that minute between two compared requests.
+		if strings.HasPrefix(q, "UPDATE auth_sessions SET last_seen_at=") {
+			return
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		if group == "issueLock" {
