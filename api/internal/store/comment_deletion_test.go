@@ -12,6 +12,12 @@ import (
 func TestCommentDeletionReads(t *testing.T) {
 	useProductionAggregateLookups(t)
 	t.Setenv("FLOW_COLD_DECODE_CACHE_BYTES", "0")
+	t.Run("admitted", func(t *testing.T) { checkCommentDeletionReads(t, true) })
+	t.Run("ordinary", func(t *testing.T) { checkCommentDeletionReads(t, false) })
+}
+
+func checkCommentDeletionReads(t *testing.T, admitted bool) {
+	t.Helper()
 	f := newDiscussionWriteFixture(t)
 	type cost struct {
 		records, reserved int
@@ -28,7 +34,7 @@ func TestCommentDeletionReads(t *testing.T) {
 			got.records = len(data.Issues) + len(data.Comments[target.ID]) + len(data.Users) + len(data.Teams) + len(data.States) + len(data.Labels) + len(data.Projects) + len(data.TeamSettings) + len(data.ThreadSubscriptions)
 			if len(data.Comments[target.ID]) != 1 || data.Comments[target.ID][0].ID != op.comment ||
 				len(data.ThreadSubscriptions) != 1 || data.ThreadSubscriptions[0].CommentID != op.comment ||
-				len(data.NotificationPreferences)+len(data.PushSubscriptions)+len(data.Notifications)+len(data.NotificationDeliveries) != 0 {
+				len(data.NotificationPreferences)+len(data.PushSubscriptions)+len(data.IssueSLAs)+len(data.Notifications)+len(data.NotificationDeliveries) != 0 {
 				t.Fatal("unexpected deletion inputs")
 			}
 			return edit(data, target)
@@ -41,7 +47,12 @@ func TestCommentDeletionReads(t *testing.T) {
 				got.reserved += requested
 			}
 		})
-		err := f.run(t, scaleResourceOutputContext(t), issue, op, true)
+		ctx := WithSQLStatementObserver(scaleResourceOutputContext(t), func(q string) {
+			if strings.Contains(q, "kind='notification' AND resource_id=? AND status='unread'") {
+				t.Error("delete read the issue inbox")
+			}
+		})
+		err := f.run(t, ctx, issue, op, admitted)
 		stop()
 		got.decodedBytes = count().DecodedBytes - start.DecodedBytes
 		if err != nil || got.records == 0 || got.reserved == 0 || f.view.WorkspaceMetadataDecodes() != 0 {
@@ -83,6 +94,7 @@ func TestCommentDeletionReads(t *testing.T) {
 	if subscriptions, err := f.view.subscriptionsOf(t.Context(), f.ws, target.ID); err != nil || len(subscriptions) != 20000 {
 		t.Fatalf("other subscriptions=%d: %v", len(subscriptions), err)
 	}
+	coldIncrementalAssertExact(t, f.scaleFixture, f.view, f.ws, "after deleting one thread")
 }
 
 // Compare the recipients selected from full and admitted inputs using the

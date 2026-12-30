@@ -24,9 +24,21 @@ func TestCommentDeletionOwnAndForeign(t *testing.T) {
 	ws := f.data.Workspace.URLKey
 	issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
 		map[string]string{"title": "Discussion", "teamId": team}, ws, http.StatusCreated)
-	for _, family := range []string{"issue-records", "issues"} {
-		t.Run(family, func(t *testing.T) {
-			url := f.host.URL + "/api/" + family + "/" + issue.ID + "/comments"
+	key := authRequest[struct{ Secret string }](t, member, http.MethodPost, f.host.URL+"/api/api-keys",
+		map[string]any{"name": "Discussion", "scopes": []string{"read", "write"}}, ws, http.StatusCreated)
+	for _, tc := range []struct {
+		name, family, ref string
+		bearer            bool
+	}{
+		{"issue-records", "issue-records", issue.ID, false},
+		{"issues", "issues", issue.ID, false},
+		{"key", "issue-records", issue.ID, true},
+		{"identifier", "issue-records", issue.Identifier, false},
+		{"key and identifier", "issue-records", issue.Identifier, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ordinary := tc.bearer || tc.ref != issue.ID
+			url := f.host.URL + "/api/" + tc.family + "/" + tc.ref + "/comments"
 			root := authRequest[domain.Comment](t, member, http.MethodPost, url, map[string]string{"body": "Root"}, ws, http.StatusCreated)
 			reply := authRequest[domain.Comment](t, f.admin, http.MethodPost, url, map[string]string{"body": "Reply", "parentId": root.ID}, ws, http.StatusCreated)
 			sub := authRequest[domain.ThreadSubscription](t, f.admin, http.MethodPut, url+"/"+reply.ID+"/subscription", map[string]string{"state": "muted"}, ws, http.StatusOK)
@@ -63,19 +75,30 @@ func TestCommentDeletionOwnAndForeign(t *testing.T) {
 				})
 				r := httptest.NewRequestWithContext(ctx, http.MethodDelete, url+"/"+id, nil)
 				r.Header.Set("X-Workspace-Key", ws)
-				for _, cookie := range member.Jar.Cookies(r.URL) {
-					r.AddCookie(cookie)
+				if tc.bearer {
+					r.Header.Set("Authorization", "Bearer "+key.Secret)
+				} else {
+					for _, cookie := range member.Jar.Cookies(r.URL) {
+						r.AddCookie(cookie)
+					}
 				}
 				w := httptest.NewRecorder()
 				f.host.Config.Handler.ServeHTTP(w, r)
-				if w.Code != status || status == http.StatusNoContent && !writer || commentAuthorityDiscussionHolds() != holds {
-					t.Fatalf("delete status=%d want=%d record writer=%t", w.Code, status, writer)
+				delta := commentAuthorityDiscussionHolds() - holds
+				if w.Code != status || !ordinary && (status == http.StatusNoContent && !writer || delta != 0) ||
+					ordinary && status == http.StatusNoContent && delta == 0 {
+					t.Fatalf("delete status=%d want=%d record writer=%t ordinary holds=%d", w.Code, status, writer, delta)
 				}
 			}
 			remove(reply.ID, http.StatusForbidden)
 			check(2, 1)
 			remove(root.ID, http.StatusNoContent)
-			remove(root.ID, http.StatusNotFound)
+			if ordinary {
+				// The installed resource gate refuses a missing comment.
+				remove(root.ID, http.StatusForbidden)
+			} else {
+				remove(root.ID, http.StatusNotFound)
+			}
 			check(0, 0)
 			other := authRequest[domain.Comment](t, member, http.MethodPost, url, map[string]string{"body": "Another root"}, ws, http.StatusCreated)
 			authRequest[any](t, f.admin, http.MethodDelete, url+"/"+other.ID, nil, ws, http.StatusNoContent)
