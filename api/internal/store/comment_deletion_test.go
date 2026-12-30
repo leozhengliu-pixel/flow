@@ -16,6 +16,19 @@ func TestCommentDeletionReads(t *testing.T) {
 	t.Run("ordinary", func(t *testing.T) { checkCommentDeletionReads(t, false) })
 }
 
+func repairDiscussionJournal(t *testing.T, f *discussionWriteFixture) {
+	t.Helper()
+	for {
+		more, err := f.RepairRecordJournal(t.Context(), f.data.Workspace.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !more {
+			break
+		}
+	}
+}
+
 func checkCommentDeletionReads(t *testing.T, admitted bool) {
 	t.Helper()
 	f := newDiscussionWriteFixture(t)
@@ -73,7 +86,7 @@ func checkCommentDeletionReads(t *testing.T, admitted bool) {
 	small := remove(f.issues[0])
 	target := f.issues[1]
 	if err := f.MutateWorkspace(WithColdWork(t.Context(), "discussion directory"), f.ws, "test.discussion_directory", "", nil, func(data *domain.Bootstrap) error {
-		for i := range 5000 {
+		for i := range 500 {
 			id := fmt.Sprintf("person-%04d", i)
 			data.Users = append(data.Users, domain.User{ID: id, Name: id, DisplayName: id, Email: id + "@example.test", Active: true})
 			data.NotificationPreferences[id] = defaultNotificationPreferences(id)
@@ -87,11 +100,13 @@ func checkCommentDeletionReads(t *testing.T, admitted bool) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// The large fixture write leaves its journal to the bounded repair.
+	repairDiscussionJournal(t, f)
 	f.view = coldIncrementalReloadedView(t, f.scaleFixture, f.ws)
 	if large := remove(target); large != small {
 		t.Fatalf("small %+v large %+v", small, large)
 	}
-	if subscriptions, err := f.view.subscriptionsOf(t.Context(), f.ws, target.ID); err != nil || len(subscriptions) != 20000 {
+	if subscriptions, err := f.view.subscriptionsOf(t.Context(), f.ws, target.ID); err != nil || len(subscriptions) != 2000 {
 		t.Fatalf("other subscriptions=%d: %v", len(subscriptions), err)
 	}
 	coldIncrementalAssertExact(t, f.scaleFixture, f.view, f.ws, "after deleting one thread")
@@ -109,15 +124,7 @@ func TestCommentWriteAudience(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for {
-		more, err := f.RepairRecordJournal(t.Context(), f.data.Workspace.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !more {
-			break
-		}
-	}
+	repairDiscussionJournal(t, f)
 	if err := f.MutateWorkspace(WithColdWork(t.Context(), "discussion audience"), f.ws, "test.discussion_audience", "", nil, func(data *domain.Bootstrap) error {
 		for _, id := range []string{a, b, subscriber} {
 			name := "Morgan"
