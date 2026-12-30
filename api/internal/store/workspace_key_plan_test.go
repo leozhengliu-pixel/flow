@@ -30,6 +30,12 @@ func TestWorkspaceKeyPlan(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if f.dialect == "postgres" {
+		// The table's statistics can still describe the few rows it held before.
+		if _, err := f.db.ExecContext(t.Context(), "ANALYZE workspace_states"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	explain := map[string]string{"sqlite": "EXPLAIN QUERY PLAN ", "mysql": "EXPLAIN FORMAT=TREE ", "postgres": "EXPLAIN "}[f.dialect]
 	for _, lock := range []string{"", " FOR SHARE"} {
 		if lock != "" && f.dialect == "sqlite" {
