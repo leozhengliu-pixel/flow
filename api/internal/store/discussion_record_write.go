@@ -183,7 +183,14 @@ func (s *SQLiteStore) tryDiscussionWrite(ctx context.Context, workspace, eventTy
 		}
 		return former
 	}
-	if err := attempt.reserveCallback(ctx, *data, payload); err != nil {
+	if inputs.notifies() {
+		err = attempt.reserveCallback(ctx, *data, payload)
+	} else if err = attempt.reserveContent(ctx, *data, payload); err == nil {
+		// Keep the fixed callback allowance without reserving inbox rows
+		// for every subscriber of a discussion that sends no notices.
+		err = attempt.owner.reserve(ctx, 64<<10)
+	}
+	if err != nil {
 		return nil, err
 	}
 	before := domain.Bootstrap{Issues: data.Issues, Comments: data.Comments, ThreadSubscriptions: data.ThreadSubscriptions}

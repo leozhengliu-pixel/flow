@@ -151,6 +151,16 @@ func (r *discussionWriteInputs) checkCollections(ctx context.Context) error {
 	r.split = map[string]bool{}
 	var columns []string
 	for _, name := range discussionRecordFields {
+		switch name {
+		case "notificationPreferences", "pushSubscriptions", "issueSlas", "teamSettings":
+			if !r.notifies() {
+				continue
+			}
+		case "threadSubscriptions":
+			if !r.editsSubscriptions() && !r.notifies() {
+				continue
+			}
+		}
 		field, ok := metadataFieldByName(name)
 		if !ok {
 			return ErrMetadataRecordQuery
@@ -225,7 +235,16 @@ func (r *discussionWriteInputs) loadThread(ctx context.Context, text string, add
 			return err
 		}
 	}
-	r.rows.targetOnly = r.plainEdit
+	if r.event == "comment.thread_subscription" {
+		chain, _, err := loadCommentAncestors(ctx, a.tx, a.workspace, issueID, target)
+		if err != nil {
+			return err
+		}
+		data.Comments[issueID] = chain
+		data.ThreadSubscriptions, err = r.subscriptions(ctx, target, "")
+		return err
+	}
+	r.rows.targetOnly = r.plainEdit || r.event == "comment.reaction_toggled"
 	comments, err := r.rows.loadDiscussionComment(ctx, issueID, target)
 	if err != nil {
 		return err
@@ -282,7 +301,10 @@ func (r *discussionWriteInputs) lockSubscriptions(ctx context.Context) ([]domain
 			return nil, err
 		}
 	}
-	ancestors, err := loadCommentCreationThread(ctx, r.small.tx, r.small.workspace, r.write.IssueID, r.write.CommentID, r.owner)
+	if r.event == "comment.deleted" {
+		return r.subscriptions(ctx, r.write.CommentID, r.small.lock)
+	}
+	ancestors, _, err := loadCommentAncestors(ctx, r.small.tx, r.small.workspace, r.write.IssueID, r.write.CommentID)
 	if err != nil {
 		return nil, err
 	}
@@ -294,13 +316,12 @@ func (r *discussionWriteInputs) lockSubscriptions(ctx context.Context) ([]domain
 func (r *discussionWriteInputs) subscriptions(ctx context.Context, target, lock string) ([]domain.ThreadSubscription, error) {
 	a, issueID := r.small, r.write.IssueID
 	var threads []string
-	if root := commentCreationRoot(r.data, issueID, &domain.CommentCreateInput{ParentID: &target}); root != "" {
+	// Deleting a reply leaves its parent's subscriptions alone.
+	if r.event == "comment.deleted" {
+		threads = append(threads, target)
+	} else if root := commentCreationRoot(r.data, issueID, &domain.CommentCreateInput{ParentID: &target}); root != "" {
 		threads = append(threads, root)
 	}
-	if r.event == "comment.deleted" && !slices.Contains(threads, target) {
-		threads = append(threads, target)
-	}
-	slices.Sort(threads)
 	r.subscriptionThreads = threads
 	// The workspace's first subscription can be written after the root was
 	// read. A deletion must still find it, or its row stays behind.
@@ -365,22 +386,24 @@ func (r *discussionWriteInputs) loadReferences(ctx context.Context, recipients m
 		want("users", id)
 		want("notificationPreferences", id)
 	}
-	for _, comments := range data.Comments {
-		for _, comment := range comments {
-			want("users", comment.User.ID)
+	if !r.editsSubscriptions() {
+		for _, comments := range data.Comments {
+			for _, comment := range comments {
+				want("users", comment.User.ID)
+			}
 		}
 	}
 	for _, issue := range data.Issues {
 		for _, id := range commentCreationIssueUsers(issue) {
 			want("users", id)
 		}
-		if r.plainEdit {
-			for _, attachment := range issue.Attachments {
-				want("users", attachment.Creator.ID)
-			}
+		for _, attachment := range issue.Attachments {
+			want("users", attachment.Creator.ID)
 		}
 		want("teams", issue.Team.ID)
-		want("teamSettings", issue.Team.ID)
+		if r.notifies() {
+			want("teamSettings", issue.Team.ID)
+		}
 		want("states", issue.State.ID)
 		if issue.Project != nil {
 			want("projects", issue.Project.ID)

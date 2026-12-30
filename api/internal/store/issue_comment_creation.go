@@ -43,9 +43,8 @@ func keepCreatedComment(data *domain.Bootstrap, issueID string, before int) erro
 	return nil
 }
 
-// A reply needs the parent chain for validation and the thread's participants
-// for fan-out. The content index already carries those fields for every comment.
-func loadCommentCreationThread(ctx context.Context, tx *sqlTx, workspace, issue, parent string, owner *ResourceRead) ([]domain.Comment, error) {
+// Subscription writes need only the target's path to the root.
+func loadCommentAncestors(ctx context.Context, tx *sqlTx, workspace, issue, parent string) ([]domain.Comment, string, error) {
 	const scope = `workspace_key=? AND kind='comment' AND resource_id=?`
 	var ancestors []domain.Comment
 	var root string
@@ -58,7 +57,7 @@ func loadCommentCreationThread(ctx context.Context, tx *sqlTx, workspace, issue,
 			break
 		}
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if next != "" {
 			head.ParentID = &next
@@ -69,6 +68,17 @@ func loadCommentCreationThread(ctx context.Context, tx *sqlTx, workspace, issue,
 			break
 		}
 		id = next
+	}
+	return ancestors, root, nil
+}
+
+// A reply needs the parent chain for validation and the thread's participants
+// for fan-out. The content index already carries those fields for every comment.
+func loadCommentCreationThread(ctx context.Context, tx *sqlTx, workspace, issue, parent string, owner *ResourceRead) ([]domain.Comment, error) {
+	const scope = `workspace_key=? AND kind='comment' AND resource_id=?`
+	ancestors, root, err := loadCommentAncestors(ctx, tx, workspace, issue, parent)
+	if err != nil {
+		return nil, err
 	}
 	if root == "" {
 		return ancestors, nil

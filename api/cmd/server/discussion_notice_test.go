@@ -509,12 +509,12 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 		}
 		return result
 	}
-	if op == "edit" {
+	if op == "edit" || op == "reaction" {
 		if result.children != 0 || result.comments != 1 || result.subscriptions != 0 {
-			t.Fatalf("%s %v plain edit child counts=%d comments=%d subscriptions=%d", driver, size, result.children, result.comments, result.subscriptions)
+			t.Fatalf("%s %s %v child counts=%d comments=%d subscriptions=%d", driver, op, size, result.children, result.comments, result.subscriptions)
 		}
 		if result.notices+result.deliveries+result.order+result.history != 0 || result.references != 1 {
-			t.Fatalf("%s %v plain edit history=%d locks=%d order=%d references=%d", driver, size, result.history, result.notices+result.deliveries, result.order, result.references)
+			t.Fatalf("%s %s %v history=%d locks=%d order=%d references=%d", driver, op, size, result.history, result.notices+result.deliveries, result.order, result.references)
 		}
 	} else {
 		if op != "create" && (result.children == 0 || parents != 1+size.replies) {
@@ -693,7 +693,7 @@ func TestDiscussionFrontierStatements(t *testing.T) {
 		for _, op := range []string{"edit", "reaction", "delete"} {
 			s := discussionRequest(t, f, nil, db.driver, size, op, 0)
 			wantChildren := 1 + (size.replies+199)/200
-			if op == "edit" {
+			if op == "edit" || op == "reaction" {
 				wantChildren = 0
 			}
 			if s.children != wantChildren {

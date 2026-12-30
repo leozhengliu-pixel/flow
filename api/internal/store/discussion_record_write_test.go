@@ -728,7 +728,7 @@ func TestDiscussionDeletionFindsTheFirstSubscription(t *testing.T) {
 	defer cancel()
 	subscribed := false
 	deletion := WithSQLStatementObserver(ctx, func(query string) {
-		if subscribed || !strings.HasPrefix(query, "SELECT id,parent_id,owner_id FROM workspace_content_records") {
+		if subscribed || !strings.HasPrefix(query, commentSubscriptionLookupSQL) {
 			return
 		}
 		subscribed = true
@@ -740,7 +740,7 @@ func TestDiscussionDeletionFindsTheFirstSubscription(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !subscribed {
-		t.Fatal("the deletion never read its thread")
+		t.Fatal("the deletion never checked subscriptions")
 	}
 	if saved, err := f.view.subscriptionsOf(t.Context(), f.ws, issue.ID); err != nil || len(saved) != 0 {
 		t.Fatalf("subscriptions of a deleted thread %+v: %v", saved, err)
