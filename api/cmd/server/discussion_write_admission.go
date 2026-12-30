@@ -94,10 +94,11 @@ func (s *server) discussionWriteAllowed(data domain.Bootstrap, method string, ro
 type discussionAttemptKey struct{}
 
 type discussionAttempt struct {
-	admitted *writeAdmission
-	previous bool
-	plain    bool
-	fallback bool
+	admitted     *writeAdmission
+	previous     bool
+	plain        bool
+	buildSummary bool
+	fallback     bool
 }
 
 // discussionRoute runs handler on the admission of a SQL snapshot. Every other
@@ -135,6 +136,7 @@ func discussionContext(r *http.Request, commentID, text string, body map[string]
 	}
 	return store.WithDiscussionWrite(r.Context(), store.DiscussionWrite{
 		IssueID: attempt.admitted.target, CommentID: commentID, Text: text, BodyData: body, PlainEdit: attempt.plain,
+		MentionsOnly: r.Method == http.MethodPatch, BuildSummary: attempt.buildSummary,
 		Session: attempt.admitted.session, PreviousValues: attempt.previous && commentID == "",
 	})
 }

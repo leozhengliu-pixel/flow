@@ -5956,8 +5956,9 @@ func (s *server) updateComment(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if attempt, _ := r.Context().Value(discussionAttemptKey{}).(*discussionAttempt); attempt != nil {
+		attempt.buildSummary = input.Resolved != nil && *input.Resolved && input.ThreadSummary == nil
 		attempt.plain = commentUpdateHasBody(input) && !strings.Contains(input.Body, "@") &&
-			input.BodyData == nil && input.Resolved == nil && input.ThreadSummary == nil
+			len(input.BodyData) == 0 && input.Resolved == nil && input.ThreadSummary == nil
 	}
 	err := s.store.MutateWorkspace(discussionContext(r, commentID, input.Body, input.BodyData), workspaceKey(r), eventType, issueID, commentUpdatedPayload{CommentUpdateInput: input, CommentID: commentID}, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.Comments[issueID], func(comment domain.Comment) bool { return comment.ID == commentID })

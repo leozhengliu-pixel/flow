@@ -47,6 +47,10 @@ func (r *discussionWriteInputs) notifies() bool {
 	return false
 }
 
+func (r *discussionWriteInputs) mentionsOnly() bool {
+	return r.event == "comment.updated" && r.write.MentionsOnly
+}
+
 func (r *discussionWriteInputs) editsSubscriptions() bool {
 	return r.event == "comment.thread_subscription" || r.event == "comment.deleted"
 }
@@ -76,7 +80,7 @@ func (r *discussionWriteInputs) load(ctx context.Context) error {
 	if r.creation != nil {
 		text, structured = r.creation.Body, r.creation.BodyData
 	}
-	if r.notifies() {
+	if r.notifies() && !r.mentionsOnly() {
 		// The directory scan needs no lock; keep it ahead of the issue's.
 		if err := r.mentioned(ctx, text, add); err != nil {
 			return err
@@ -109,7 +113,7 @@ func (r *discussionWriteInputs) load(ctx context.Context) error {
 	if r.editsSubscriptions() && !reflect.DeepEqual(locked, data.ThreadSubscriptions) {
 		return ErrConcurrentWrite
 	}
-	if r.notifies() {
+	if r.notifies() && !r.mentionsOnly() {
 		for _, issue := range data.Issues {
 			for _, id := range issue.SubscriberIDs {
 				if err := add(id); err != nil {
@@ -117,10 +121,8 @@ func (r *discussionWriteInputs) load(ctx context.Context) error {
 				}
 			}
 		}
-		delete(recipients, data.Viewer.ID)
-	} else {
-		clear(recipients)
 	}
+	delete(recipients, data.Viewer.ID)
 	if err := r.loadReferences(ctx, recipients); err != nil {
 		return err
 	}
@@ -157,7 +159,7 @@ func (r *discussionWriteInputs) checkCollections(ctx context.Context) error {
 				continue
 			}
 		case "threadSubscriptions":
-			if !r.editsSubscriptions() && !r.notifies() {
+			if !r.editsSubscriptions() && (!r.notifies() || r.mentionsOnly()) {
 				continue
 			}
 		}
@@ -244,7 +246,7 @@ func (r *discussionWriteInputs) loadThread(ctx context.Context, text string, add
 		data.ThreadSubscriptions, err = r.subscriptions(ctx, target, "")
 		return err
 	}
-	r.rows.targetOnly = r.plainEdit || r.event == "comment.reaction_toggled"
+	r.rows.targetOnly = r.plainEdit || r.event == "comment.reaction_toggled" || r.mentionsOnly() && !r.write.BuildSummary
 	comments, err := r.rows.loadDiscussionComment(ctx, issueID, target)
 	if err != nil {
 		return err
@@ -253,15 +255,40 @@ func (r *discussionWriteInputs) loadThread(ctx context.Context, text string, add
 	if r.plainEdit || r.event == "comment.reaction_toggled" {
 		return nil
 	}
+	if r.mentionsOnly() {
+		// Summary-only updates keep the stored body. For a replacement,
+		// check the locked author before looking up any new mentions.
+		for _, comment := range comments[issueID] {
+			if comment.ID != target {
+				continue
+			}
+			body, structured := strings.TrimSpace(text), r.write.BodyData
+			if body == "" {
+				body, structured = comment.Body, comment.BodyData
+			} else if comment.User.ID != data.Viewer.ID {
+				return ErrAuthForbidden
+			}
+			if err := r.mentioned(ctx, body, add); err != nil {
+				return err
+			}
+			return issueHotMentionIDs(structured, add)
+		}
+		return nil
+	}
 	if data.ThreadSubscriptions, err = r.subscriptions(ctx, target, ""); err != nil {
 		return err
 	}
 	if !r.notifies() {
 		return nil
 	}
+	// Only replies notify thread participants. Root resolutions still
+	// need the thread's mute states for issue subscribers.
+	watchers := r.creation != nil || commentCreationRoot(data, issueID, &domain.CommentCreateInput{ParentID: &target}) != target
 	for _, comment := range comments[issueID] {
-		if err := add(comment.User.ID); err != nil {
-			return err
+		if watchers {
+			if err := add(comment.User.ID); err != nil {
+				return err
+			}
 		}
 		if r.creation == nil && comment.ID == target {
 			// Resolving notifies the people the stored body mentions.
@@ -275,9 +302,11 @@ func (r *discussionWriteInputs) loadThread(ctx context.Context, text string, add
 			}
 		}
 	}
-	for _, subscription := range data.ThreadSubscriptions {
-		if err := add(subscription.UserID); err != nil {
-			return err
+	if watchers {
+		for _, subscription := range data.ThreadSubscriptions {
+			if err := add(subscription.UserID); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -389,7 +418,9 @@ func (r *discussionWriteInputs) loadReferences(ctx context.Context, recipients m
 	if !r.editsSubscriptions() {
 		for _, comments := range data.Comments {
 			for _, comment := range comments {
-				want("users", comment.User.ID)
+				if r.creation != nil || comment.ID == r.write.CommentID {
+					want("users", comment.User.ID)
+				}
 			}
 		}
 	}

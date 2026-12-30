@@ -105,7 +105,7 @@ func TestDiscussionPlainEditDifferential(t *testing.T) {
 		results[i] = strings.NewReplacer(id, "issue", activity.ID, "activity").Replace(string(raw))
 	}
 	if results[0] != results[1] {
-		t.Fatal("plain edit differed from full inputs in response, rows, event or journal")
+		t.Fatal("plain edit differed from structured edit in response, rows, event or journal")
 	}
 }
 
@@ -208,12 +208,12 @@ func TestDiscussionPlainEditBoundaries(t *testing.T) {
 		t.Fatal("plain replacement lost summary or retained rich body")
 	}
 	checkMentions(3)
-	patch(`{"body":"Reopen","resolved":false}`, 200, true)
-	c := patch(`{"body":"Mixed","resolved":true}`, 200, true)
+	patch(`{"body":"Reopen","resolved":false}`, 200, false)
+	c := patch(`{"body":"Mixed","resolved":true}`, 200, false)
 	if !c.Resolved || c.ThreadSummary == nil || c.ThreadSummary.Content != "Mixed · Reply" {
 		t.Fatal("resolution lost reply text")
 	}
-	c = patch(`{"body":"Final","resolved":true,"threadSummary":{"content":"Explicit"}}`, 200, true)
+	c = patch(`{"body":"Final","resolved":true,"threadSummary":{"content":"Explicit"}}`, 200, false)
 	if !c.Resolved || c.ThreadSummary == nil || c.ThreadSummary.Content != "Explicit" {
 		t.Fatal("mixed edit lost explicit summary")
 	}

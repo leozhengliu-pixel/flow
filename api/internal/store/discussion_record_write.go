@@ -34,6 +34,8 @@ type DiscussionWrite struct {
 	// receiver exists, as the /api/issues reaction does.
 	PreviousValues bool
 	PlainEdit      bool // A comment.updated replacement with no notification recipients.
+	MentionsOnly   bool // A comment.updated callback that only notifies mentions.
+	BuildSummary   bool // The edit may also summarize replies.
 }
 
 // ErrDiscussionWriteUnsupported is returned before the callback runs: the
@@ -84,7 +86,7 @@ func (s *SQLiteStore) writeDiscussion(ctx context.Context, workspace, eventType 
 			committed, err = s.tryDiscussionWrite(ctx, workspace, eventType, payload, write, mutate, stopWorkRetry)
 			if err == errDiscussionAudience {
 				full := *write
-				full.PlainEdit = false
+				full.PlainEdit, full.MentionsOnly = false, false
 				write = &full
 				committed, err = s.tryDiscussionWrite(ctx, workspace, eventType, payload, write, mutate, stopWorkRetry)
 			}

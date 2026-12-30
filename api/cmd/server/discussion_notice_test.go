@@ -222,7 +222,7 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 		case "reaction":
 			method, path, body = "POST", path+"/reactions", `{"emoji":"like"}`
 		case "structured":
-			// An explicit empty document keeps the full inputs but serializes
+			// An explicit empty document has no mention recipients and serializes
 			// exactly like a plain replacement in the row, response and event.
 			body = fmt.Sprintf(`{"body":"Message %d","bodyData":{}}`, sample)
 		case "resolve":
@@ -509,7 +509,7 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 		}
 		return result
 	}
-	if op == "edit" || op == "reaction" {
+	if op == "edit" || op == "structured" || op == "reaction" {
 		if result.children != 0 || result.comments != 1 || result.subscriptions != 0 {
 			t.Fatalf("%s %s %v child counts=%d comments=%d subscriptions=%d", driver, op, size, result.children, result.comments, result.subscriptions)
 		}
@@ -546,7 +546,7 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 		}
 	}
 	var want []string
-	if !size.fresh && (op == "create" || op == "resolve" || op == "structured") {
+	if !size.fresh && (op == "create" || op == "resolve") {
 		for i := range size.recipients {
 			n := fmt.Sprintf("notice_%s_%04d", id, i)
 			want = append(want, "notification/"+n, "delivery/delivery_"+n+"_desktop", "delivery/delivery_"+n+"_chat")
@@ -642,14 +642,14 @@ func TestDiscussionCreateStatements(t *testing.T) {
 
 func TestDiscussionPlainEditStatements(t *testing.T) {
 	cases := []struct {
-		size                             discussionSize
-		history, references, mysqlBefore int
+		size                discussionSize
+		history, references int
 	}{
-		{discussionSize{recipients: 5}, 6, 2, 68},
-		{discussionSize{recipients: 50}, 10, 2, 72},
-		{discussionSize{recipients: 799}, 85, 5, 162},
-		{discussionSize{replies: 5}, 0, 1, 62},
-		{discussionSize{replies: 998}, 0, 1, 101},
+		{discussionSize{recipients: 5}, 6, 2},
+		{discussionSize{recipients: 50}, 10, 2},
+		{discussionSize{recipients: 799}, 85, 5},
+		{discussionSize{replies: 5}, 0, 1},
+		{discussionSize{replies: 998}, 0, 1},
 	}
 	var sizes []discussionSize
 	for _, c := range cases {
@@ -657,31 +657,20 @@ func TestDiscussionPlainEditStatements(t *testing.T) {
 	}
 	f, db := discussionFixture(t, sizes, false)
 	for _, c := range cases {
-		old := discussionRequest(t, f, nil, db.driver, c.size, "structured", 0)
+		structured := discussionRequest(t, f, nil, db.driver, c.size, "structured", 0)
 		edit := discussionRequest(t, f, nil, db.driver, c.size, "edit", 1)
+		if structured.sql != edit.sql || db.driver == "mysql" && edit.sql > 59 {
+			t.Errorf("%s %v structured=%d plain=%d", db.driver, c.size, structured.sql, edit.sql)
+		}
+		// Resolution still reads the replies, subscriptions and subscriber inboxes.
+		full := discussionRequest(t, f, nil, db.driver, c.size, "resolve", 2)
 		n := c.size.recipients
-		if old.history != c.history || old.references != c.references || old.notices != (n+199)/200 || old.deliveries != (2*n+199)/200 {
-			t.Fatalf("%v full inputs history=%d references=%d locks=%d/%d", c.size, old.history, old.references, old.notices, old.deliveries)
+		if full.history != c.history || full.references != c.references || full.notices != (n+199)/200 || full.deliveries != (2*n+199)/200 {
+			t.Fatalf("%v resolve history=%d references=%d locks=%d/%d", c.size, full.history, full.references, full.notices, full.deliveries)
 		}
-		// The full control counts and reads one header page per frontier.
-		// SQLite can omit a header when the snapshot count is zero.
 		replies := c.size.replies
-		batches := 1 + (replies+199)/200
-		if old.children != batches || old.comments != 1+replies || old.subscriptions != 1 {
-			t.Fatalf("%v full inputs child counts=%d comments=%d subscriptions=%d", c.size, old.children, old.comments, old.subscriptions)
-		}
-		headers := batches
-		if db.driver == "sqlite" {
-			headers = 0
-			if replies > 0 {
-				headers = 1
-			}
-		}
-		walk := batches + headers + (replies+31)/32
-		saved := c.history + c.references - 1 + old.notices + old.deliveries + old.order + walk + old.subscriptions
-		t.Logf("%s %v statements %d -> %d", db.driver, c.size, old.sql, edit.sql)
-		if old.sql-edit.sql != saved || db.driver == "mysql" && (old.sql > c.mysqlBefore || edit.sql > 59) {
-			t.Errorf("%s %v statements %d -> %d, want %d fewer", db.driver, c.size, old.sql, edit.sql, saved)
+		if full.children != 1+(replies+199)/200 || full.comments != 1+replies || full.subscriptions != 1 {
+			t.Fatalf("%v resolve child counts=%d comments=%d subscriptions=%d", c.size, full.children, full.comments, full.subscriptions)
 		}
 	}
 }

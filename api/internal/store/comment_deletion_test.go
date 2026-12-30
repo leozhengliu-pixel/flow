@@ -116,7 +116,7 @@ func TestCommentWriteAudience(t *testing.T) {
 			var want []string
 			switch op.event {
 			case "comment.updated":
-				op.write.Text = text
+				op.write.Text, op.write.MentionsOnly = text, true
 				want = []string{a, b}
 			case "comment.resolved":
 				want = []string{a, b, subscriber}
