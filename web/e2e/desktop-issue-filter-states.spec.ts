@@ -55,7 +55,8 @@ async function expectContained(page: Page) {
 async function closeMenus(page: Page) {
   for (let i = 0; i < 4 && await page.locator('[data-variant=root][data-state=open]').count(); i++) {
     await page.keyboard.press('Escape')
-    await page.waitForTimeout(150)
+    // Status, Assignee and Labels have one value panel above the root.
+    await expect(page.locator('[data-level="1"][data-state=open]')).toHaveCount(0)
   }
   await expect(page.locator('[data-variant=root]')).toBeHidden()
 }

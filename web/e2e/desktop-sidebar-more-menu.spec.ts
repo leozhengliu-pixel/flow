@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page } from '@playwright/test'
 import { test } from './workspace-fixture'
+import { waitForEntrance } from './wait-for-motion'
 
 test.use({ viewport: { width: 1440, height: 900 }, launchOptions: { args: ['--force-device-scale-factor=2'] } })
 test.skip(({ isMobile }) => isMobile, 'Desktop sidebar menu')
@@ -37,7 +38,7 @@ async function openMore(page: Page, workspaceKey: string) {
   const menu = page.locator('.sidebar-more-menu')
   await expect(menu).toBeVisible()
   // The entrance animation settles before geometry is read.
-  await page.waitForTimeout(600)
+  await waitForEntrance(menu)
   return { trigger, menu }
 }
 

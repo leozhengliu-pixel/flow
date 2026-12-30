@@ -1,5 +1,6 @@
 import { expect, type APIRequestContext, type Page } from '@playwright/test'
 import { test } from './workspace-fixture'
+import { waitForEntrance } from './wait-for-motion'
 import type { BootstrapData, Project } from '../src/types/flow'
 
 // The panel's width is its widest label plus fixed gaps, so it needs the real device scale and the subpixel text positioning of a real Mac
@@ -54,7 +55,7 @@ for (const theme of ['light', 'dark']) {
       await expect(page.locator('html')).toHaveAttribute('data-locale', locale)
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
       await page.evaluate(() => document.fonts.ready)
-      await page.waitForTimeout(400)
+      await waitForEntrance(dialog)
       if (shots) await page.screenshot({ path: `${shots}/dialog-${theme}-${locale}.png` })
 
       const measured = await dialog.evaluate(root => {
@@ -119,7 +120,7 @@ test('the notification panel keeps the chat row and the schedule row on the refe
   await page.getByRole('button', { name: 'Setup project notifications' }).click()
   const panel = page.locator('.project-notifications')
   await expect(panel).toBeVisible()
-  await page.waitForTimeout(300)
+  await waitForEntrance(panel)
   const measured = await panel.evaluate(root => {
     const css = (el: Element, ...props: string[]) => Object.fromEntries(props.map(prop => [prop, getComputedStyle(el).getPropertyValue(prop)]))
     const height = (el: Element) => Math.round(el.getBoundingClientRect().height * 100) / 100
