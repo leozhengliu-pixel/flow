@@ -6,13 +6,15 @@ import { join } from 'node:path'
 
 const [, , count, directory] = process.argv
 const times = JSON.parse(readFileSync(new URL('./browser-times.json', import.meta.url), 'utf8'))
-// These check that a click or tap shows its result within 300 ms, so they run
-// after both copies of the first machine, with nothing else beside them.
+// These have short limits for a click or a page, so they run after both copies
+// of the first machine, with nothing else beside them.
 const timed = [
   'desktop-acceptance-documents.spec.ts', 'desktop-acceptance-project-activity.spec.ts',
-  'mobile-issue-filter-refresh.spec.ts', 'mobile-issue-team-move.spec.ts',
+  'mobile-issue-filter-refresh.spec.ts', 'mobile-issue-team-move.spec.ts', 'performance-benchmark.spec.ts',
 ]
-const copies = Array.from({ length: Number(count) }, () => ({ files: [], ms: 0 }))
+// Both copies of the first machine get less work, because it runs these afterwards.
+const alone = timed.reduce((sum, file) => sum + (times[file] ?? 0), 0)
+const copies = Array.from({ length: Number(count) }, (_, index) => ({ files: [], ms: index % (count / 2) ? 0 : alone }))
 const files = readdirSync('e2e', { recursive: true })
   .filter(file => /\.(spec|test)\.[cm]?[jt]sx?$/i.test(file))
   .sort()
