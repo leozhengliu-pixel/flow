@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"time"
 
 	"flow/api/internal/domain"
@@ -324,32 +325,17 @@ func (r *discussionWriteInputs) actionTarget(ctx context.Context) error {
 	if err := r.loadThread(ctx, "", nil); err != nil {
 		return err
 	}
+	// Older roots can keep references inline. Select those by the same
+	// IDs as the row-backed inputs, including the actor's own preferences.
+	r.inlineReferences, err = a.store.inlineMetadataFields(ctx, a.tx, a.workspace, "userSettings", "teamSettings", "teams", "users", "labels", "states", "projects", "workspaceSettings")
+	if err != nil {
+		return err
+	}
 	if err := r.loadReferences(ctx, nil); err != nil {
 		return err
 	}
 	if err := r.actionSettings(ctx); err != nil {
 		return err
-	}
-	// Legacy inline policy fields have no record keys. Only fetch a field
-	// from the root when the manifest says its rows are not authoritative.
-	fields, err := a.store.inlineMetadataFields(ctx, a.tx, a.workspace, "workspaceSettings", "userSettings", "teamSettings", "teams", "users", "labels", "states", "projects")
-	if err != nil {
-		return err
-	}
-	for _, name := range fields {
-		var raw []byte
-		if err := a.tx.QueryRowContext(ctx, "SELECT "+a.store.jsonText("data", name)+" FROM workspace_states WHERE workspace_key=?", a.workspace).Scan(&raw); err != nil {
-			return err
-		}
-		if err := r.owner.reserve(ctx, uint64(len(raw))*8+1024); err != nil {
-			return err
-		}
-		field, _ := metadataFieldByName(name)
-		value := reflect.ValueOf(data).Elem().Field(field.index)
-		value.SetZero()
-		if err := json.Unmarshal(raw, value.Addr().Interface()); err != nil {
-			return err
-		}
 	}
 	refreshIssueReferences(data)
 	return nil
@@ -361,6 +347,12 @@ func (r *discussionWriteInputs) actionSettings(ctx context.Context) error {
 	keys := map[string]map[string]bool{
 		"workspaceSettings": {"featureFlags": true, "preventGuestAgents": true, "hipaaCompliance": true},
 		"userSettings":      {data.Viewer.ID: true},
+	}
+	if slices.Contains(r.inlineReferences, "workspaceSettings") {
+		delete(keys, "workspaceSettings")
+		if err := r.inlineActionValue(ctx, "workspaceSettings", &data.WorkspaceSettings); err != nil {
+			return err
+		}
 	}
 	for team := data.Issues[0].Team.ID; len(keys) != 0 || team != ""; team = data.TeamSettings[team].ParentTeamID {
 		if _, ok := data.TeamSettings[team]; ok {
@@ -395,6 +387,18 @@ func (r *discussionWriteInputs) actionSettings(ctx context.Context) error {
 		return err
 	}
 	return json.Unmarshal(raw, &data.WorkspaceSettings)
+}
+
+func (r *discussionWriteInputs) inlineActionValue(ctx context.Context, field string, dst any) error {
+	a := r.small
+	var raw []byte
+	if err := a.tx.QueryRowContext(ctx, "SELECT "+a.store.jsonText("data", field)+" FROM workspace_states WHERE workspace_key=?", a.workspace).Scan(&raw); err != nil {
+		return err
+	}
+	if err := r.owner.reserve(ctx, uint64(len(raw))*8+1024); err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, dst)
 }
 
 func (r *discussionWriteInputs) actionOutputs(ctx context.Context, raw json.RawMessage, publication *metadataLogicalPublication) (*metadataAggregatePublication, error) {

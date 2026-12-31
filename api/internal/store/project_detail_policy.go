@@ -200,17 +200,17 @@ func (p *projectDetailTeamPolicy) readHeaders(ctx context.Context, field, id, pr
 // Older imports can keep these collections inline. Select the named entry
 // inside SQL, and send only its policy header to the reader.
 func (s *SQLiteStore) inlineAuthorizationRecords(workspace, field, id string) (string, []any) {
-	if field == "teamSettings" {
+	if field == "teamSettings" || field == "userSettings" {
 		switch s.dialect {
 		case "mysql":
 			return ` FROM (SELECT CAST(JSON_EXTRACT(CONVERT(data USING utf8mb4),
-				CONCAT('$.teamSettings.',JSON_QUOTE(?))) AS BINARY) AS data FROM workspace_states WHERE workspace_key=?) team`,
+				CONCAT('$.` + field + `.',JSON_QUOTE(?))) AS BINARY) AS data FROM workspace_states WHERE workspace_key=?) team`,
 				[]any{id, workspace}
 		case "postgres":
-			return ` FROM (SELECT convert_to((flow_utf8(data)::json #> ARRAY['teamSettings',?])::text,'UTF8') AS data
+			return ` FROM (SELECT convert_to((flow_utf8(data)::json #> ARRAY['` + field + `',?])::text,'UTF8') AS data
 				FROM workspace_states WHERE workspace_key=?) team`, []any{id, workspace}
 		default:
-			return ` FROM (SELECT item.value AS data FROM workspace_states w,json_each(w.data,'$.teamSettings') item
+			return ` FROM (SELECT item.value AS data FROM workspace_states w,json_each(w.data,'$.` + field + `') item
 				WHERE w.workspace_key=? AND item.key=? ORDER BY item.id DESC LIMIT 1) team`, []any{workspace, id}
 		}
 	}

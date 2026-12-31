@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 // discussionWriteInputs loads the callback's input through the write's own
@@ -22,6 +23,7 @@ type discussionWriteInputs struct {
 	creation *domain.CommentCreateInput
 	event    string
 
+	inlineReferences   []string
 	plainEdit          bool
 	hasAudience        bool
 	split              map[string]bool // Collections stored as rows.
@@ -533,6 +535,20 @@ func appendDiscussionRecord[T any](items *[]T, raw []byte) error {
 
 // records reads metadata rows by key, a bounded number per statement.
 func (r *discussionWriteInputs) records(ctx context.Context, keys map[string]map[string]bool, visit func(field, key string, raw []byte) error) error {
+	for _, field := range r.inlineReferences {
+		for id := range keys[field] {
+			from, args := r.small.store.inlineAuthorizationRecords(r.small.workspace, field, id)
+			if field == "userSettings" || field == "teamSettings" {
+				from += " WHERE data IS NOT NULL"
+			}
+			if err := r.owner.visitProjectRouteHeaders(ctx, r.small.tx, telemetry.AuthorizationMetadataRoot, "data", from, args, func(raw []byte) error {
+				return visit(field, id, raw)
+			}); err != nil {
+				return err
+			}
+		}
+		delete(keys, field)
+	}
 	const batch = 400
 	var where []string
 	var args []any

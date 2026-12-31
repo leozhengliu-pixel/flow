@@ -105,9 +105,12 @@ func (r *discussionWriteInputs) proposalReferences(ctx context.Context, p Commen
 			}
 		}
 	}
-	if states {
+	if states && slices.Contains(r.inlineReferences, "states") {
+		if err := r.inlineActionValue(ctx, "states", &data.States); err != nil {
+			return nil, err
+		}
+	} else if states {
 		owner, _ := domain.WorkflowOwner(data.TeamSettings, data.Issues[0].Team.ID)
-
 		if err := r.recordRows(ctx, "field='states' AND COALESCE("+a.store.jsonText("data", "teamId")+",'') IN ('',?)", []any{owner}, func(_, _ string, raw []byte) error { return appendDiscussionRecord(&data.States, raw) }); err != nil {
 			return nil, err
 		}
@@ -142,17 +145,11 @@ func (plan *actionAppendPlan) persist(ctx context.Context, r *discussionWriteInp
 	if err := tx.beginRecordJournal(ctx); err != nil {
 		return nil, err
 	}
-	next := domain.Bootstrap{CommentActions: added}
-	var scope MetadataRecordScope
-	orders := map[metadataRecordKey]int{}
 	if len(plan.inline) > 0 {
-		next.CommentActions = slices.Concat(plan.inline, added)
-		next.Workspace = r.data.Workspace
-		scope.Fields = []string{actionField}
-		if err := a.store.writeInlineMetadataFields(ctx, tx, ws, next, scope.Fields); err != nil {
+		next := domain.Bootstrap{Workspace: r.data.Workspace, CommentActions: slices.Concat(plan.inline, added)}
+		if err := a.store.writeInlineMetadataFields(ctx, tx, ws, next, []string{actionField}); err != nil {
 			return nil, err
 		}
-		next.Workspace = domain.Workspace{}
 	} else {
 		if !plan.split {
 			if err := ensureOAuthMetadataShape(ctx, tx, ws, actionField, "array", a.lock); err != nil {
@@ -160,20 +157,22 @@ func (plan *actionAppendPlan) persist(ctx context.Context, r *discussionWriteInp
 			}
 		}
 		// Compact the surviving subsequence before sorting by physical key.
+		var keys []RecordKey
+		orders := map[string]int{}
 		actions := map[string]domain.CommentAction{}
 		for i, action := range added {
 			actions[action.ID] = action
-			orders[metadataRecordKey{actionField, action.ID}] = plan.first + i
-			scope.Write = append(scope.Write, RecordKey{Kind: actionField, ID: action.ID})
+			orders[action.ID] = plan.first + i
+			keys = append(keys, RecordKey{Kind: actionField, ID: action.ID})
 		}
-		slices.SortFunc(scope.Write, compareRecordKeys)
-		versions, err := tx.reserveAndLockVersions(ws, scope.Write, scope.Write, true)
+		slices.SortFunc(keys, compareRecordKeys)
+		versions, err := tx.reserveAndLockVersions(ws, keys, keys, true)
 		if err != nil {
 			return nil, err
 		}
 		tx.deltaInserts = map[metadataRecordKey]bool{}
 		defer func() { tx.deltaInserts = nil }()
-		for _, key := range scope.Write {
+		for _, key := range keys {
 			if v, ok := versions[key]; ok && !v.deleted {
 				return nil, ErrConcurrentWrite
 			}
@@ -183,7 +182,7 @@ func (plan *actionAppendPlan) persist(ctx context.Context, r *discussionWriteInp
 			if err != nil {
 				return nil, err
 			}
-			if err := writeMetadataRecordRow(ctx, tx, ws, k, metadataRecord{data: raw, order: orders[k]}, nil); err != nil {
+			if err := writeMetadataRecordRow(ctx, tx, ws, k, metadataRecord{data: raw, order: orders[key.ID]}, nil); err != nil {
 				return nil, err
 			}
 		}
@@ -192,7 +191,19 @@ func (plan *actionAppendPlan) persist(ctx context.Context, r *discussionWriteInp
 	if source.Stamp() != a.base || source.behind.Load() {
 		return nil, nil
 	}
-	candidate, err := source.Fork(ctx, domain.Bootstrap{}, next, scope, source.Stamp(), orders)
+	// The fenced suffix is already in collection order. Copy the prefix
+	// as stored frames without another search for IDs under row locks.
+	patch, release, err := issueBatchSlicePatchNode(ctx, a.store, source, actionField, nil, nil, added)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	candidate, err := source.Transform(ctx, func(name string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {
+		if name == actionField {
+			return patch, true, nil
+		}
+		return metadataAggregateStoredNode{node}, false, nil
+	})
 	if err != nil {
 		return nil, err
 	}
