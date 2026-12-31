@@ -199,9 +199,6 @@ async function walk(writer, arm) {
     monitor.checkDocuments()
   } catch (error) {
     const step = report.edits.at(-1)?.step ?? 'startup'
-    const reads = report.trace.filter(item => item.step === step).map(({ tab, path, status, error }) =>
-      `${tab ?? '-'} ${path} ${status ?? error ?? 'pending'}`)
-    const tabs = report.documents.map(({ path, width }) => `${path} (${width}px)`)
     if (step === 'Similar issues' && page !== list) {
       report.issueTab = await page.evaluate(() => ({
         path: location.pathname, width: window.innerWidth,
@@ -211,7 +208,7 @@ async function walk(writer, arm) {
         matches: document.querySelectorAll('.similar-issue-open').length,
       })).catch(() => null)
     }
-    console.error(`${step} failed`, { tabs, reads, issueTab: report.issueTab })
+    console.error(`${step} failed`, { ...monitor.describeStep(step), issueTab: report.issueTab })
     throw error
   } finally {
     for (const handle of new Set([listScreen, screen])) {

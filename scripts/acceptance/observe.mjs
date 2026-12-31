@@ -15,6 +15,7 @@ export const p50 = values => values.length ? values.toSorted((a, b) => a - b)[Ma
 
 export async function watchRefresh(context, origin, report) {
   const tabs = new Set()
+  const earlyRequests = new Map()
   report.documents = []
   report.trace = []
   const monitor = watch(context, origin, undefined, (request, item, url) => {
@@ -28,6 +29,10 @@ export async function watchRefresh(context, origin, report) {
     } else if (item.method !== 'GET' || !(item.path.startsWith('/api/issue-records/') ||
       anonymousPaths.has(item.path) || item.path === '/api/sync/manifest' || item.path === '/api/sync/changes')) return
     item.step = report.edits.at(-1)?.step ?? 'startup'
+    if (!item.tab) {
+      item.worker ??= Boolean(request.serviceWorker())
+      if (!item.worker) earlyRequests.set(item, request)
+    }
     report.trace.push(item)
   })
   // A popup can start its navigation before the page event. Bind each new
@@ -44,6 +49,16 @@ export async function watchRefresh(context, origin, report) {
       assetRecovery: Boolean(sessionStorage.getItem('flow:stale-chunk-reload-at')),
     })
   }, origin)
+  monitor.describeStep = step => {
+    const documents = report.documents.map(({ tab, path, width }) => `${tab} ${path} (${width}px)`)
+    const reads = report.trace.filter(item => item.step === step).map(item => {
+      // A navigation's frame can become available after the request starts.
+      const tab = item.worker ? 'worker' : item.tab ?? monitor.requestTab(earlyRequests.get(item))
+      if (!tab && item.type === 'document' && item.navigation) documents.push('unannounced tab ' + item.path)
+      return `${tab ?? 'unannounced tab'} ${item.path} ${item.status ?? item.error ?? 'pending'}`
+    })
+    return { tabs: documents, reads }
+  }
   monitor.checkDocuments = () => {
     assert.equal(tabs.size, 2, 'one document per tab')
     assert.equal(report.documents.length, 2, 'one document per tab')
@@ -59,6 +74,10 @@ export function watch(context, origin, injected, onRequest) {
   let pageCount = 0
   const tabs = new WeakMap()
   const navigations = new WeakMap()
+  function requestFrame(request) {
+    try { return request.frame() } catch { /* a service worker or an early navigation */ }
+  }
+  monitor.requestTab = request => tabs.get(requestFrame(request)?.page())
   function endRequests(boundary, matches = () => true) {
     const now = Date.now()
     for (const [request, item] of pending) {
@@ -103,8 +122,7 @@ export function watch(context, origin, injected, onRequest) {
   context.on('request', request => {
     const url = new URL(request.url())
     if (url.origin !== origin) return
-    let frame
-    try { frame = request.frame() } catch { /* a service worker or an early navigation */ }
+    const frame = requestFrame(request)
     const page = frame?.page()
     const tab = page && tabs.get(page)
     const ordinal = requests.length

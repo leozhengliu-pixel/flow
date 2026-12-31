@@ -349,6 +349,46 @@ test('refresh counts top-level documents from startup and rejects a reload in ei
   }
 })
 
+test('refresh names an unannounced tab separately from its worker and resolves late page events', async () => {
+  const origin = 'http://127.0.0.1:8080'
+  const context = new EventEmitter()
+  context.exposeBinding = context.addInitScript = () => {}
+  const step = 'Similar issues'
+  const monitor = await watchRefresh(context, origin, { edits: [{ step }] })
+  context.emit('page', new EventEmitter())
+  const issue = new EventEmitter()
+  const frame = { page: () => issue }
+  issue.mainFrame = () => frame
+  let ready = false
+  function get(path, type, worker = false) {
+    const request = {
+      url: () => origin + path, method: () => 'GET', resourceType: () => type,
+      frame() { if (!ready || worker) throw new Error('Frame unavailable'); return frame },
+      serviceWorker: () => worker ? {} : null, isNavigationRequest: () => type === 'document', redirectedFrom: () => null,
+    }
+    context.emit('request', request)
+    context.emit('response', { request: () => request, status: () => 200, headers: () => ({}) })
+    context.emit('requestfinished', request)
+  }
+  get('/issue/HB01-22', 'document')
+  get('/issue/HB01-22', 'fetch', true)
+  get('/api/issue-records/lr-issue-000063/similar', 'fetch')
+  assert.deepEqual(monitor.describeStep(step), {
+    tabs: ['unannounced tab /issue/HB01-22'],
+    reads: [
+      'unannounced tab /issue/HB01-22 200',
+      'worker /issue/HB01-22 200',
+      'unannounced tab /api/issue-records/lr-issue-000063/similar 200',
+    ],
+  })
+  ready = true
+  context.emit('page', issue)
+  const later = monitor.describeStep(step)
+  assert.deepEqual(later.tabs, [])
+  assert.equal(later.reads[0], '2 /issue/HB01-22 200')
+  assert.equal(later.reads[1], 'worker /issue/HB01-22 200')
+})
+
 test('refresh keeps the step, refusal and each later records request', async () => {
   const origin = 'http://127.0.0.1:8080'
   const context = new EventEmitter()
@@ -358,7 +398,7 @@ test('refresh keeps the step, refusal and each later records request', async () 
   for (const status of [503, 200]) {
     const request = {
       url: () => origin + '/api/sync/records?surface=local-store&cursor=next', method: () => 'GET',
-      frame: () => null, resourceType: () => 'fetch',
+      frame: () => null, resourceType: () => 'fetch', serviceWorker: () => null,
     }
     context.emit('request', request)
     context.emit('response', { request: () => request, status: () => status, headers: () => ({ 'retry-after': '1' }) })
