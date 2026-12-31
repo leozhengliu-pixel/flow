@@ -2087,7 +2087,7 @@ func (s *server) createAsk(w http.ResponseWriter, r *http.Request) {
 		if err := applyAskInput(data, &created, input); err != nil {
 			return "", err
 		}
-		if err := askTemplateUsable(data, viewer, created); err != nil {
+		if _, err := askIssueTeam(data, viewer, created); err != nil {
 			return "", err
 		}
 		data.Asks = append([]domain.Ask{created}, data.Asks...)
@@ -2120,7 +2120,7 @@ func (s *server) updateAsk(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if retemplated {
-			if err := askTemplateUsable(data, viewer, data.Asks[index]); err != nil {
+			if _, err := askIssueTeam(data, viewer, data.Asks[index]); err != nil {
 				return err
 			}
 		}
@@ -2146,8 +2146,7 @@ func (s *server) decideAsk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	// Read now, refused only when an approval creates the issue from a
-	// template (the callback below decides that).
+	// Only approvals that create an issue need the viewer's team policy.
 	var viewer templateAccess
 	var viewerErr error
 	if input.Decision == "approved" {
@@ -2162,21 +2161,26 @@ func (s *server) decideAsk(w http.ResponseWriter, r *http.Request) {
 			return errNotFound
 		}
 		ask := &data.Asks[index]
-		// Approving creates the issue from the ask's template as the approver.
-		if input.Decision == "approved" && ask.IssueID == "" && ask.TemplateID != "" {
-			if viewerErr != nil {
+		issueSource := *ask
+		if input.Decision == "approved" && ask.IssueID == "" {
+			if viewerErr != nil && (ask.TemplateID != "" || ask.TeamID == "") {
 				return viewerErr
 			}
-			if err := askTemplateUsable(data, viewer, *ask); err != nil {
+			teamID, err := askIssueTeam(data, viewer, *ask)
+			if err != nil {
 				return err
 			}
+			if teamID == "" {
+				return errIssueTeamRequired
+			}
+			issueSource.TeamID = teamID
 		}
 		now := time.Now().UTC()
 		approval := domain.AskApproval{ID: idgen.New("ask_approval_"), AskID: id, Approver: data.Viewer, Decision: input.Decision, Note: strings.TrimSpace(input.Note), DecidedAt: &now}
 		ask.Approvals = append(ask.Approvals, approval)
 		ask.Status, ask.UpdatedAt = input.Decision, now
 		if input.Decision == "approved" && ask.IssueID == "" {
-			issue, err := createIssueFromAsk(data, *ask, now)
+			issue, err := createIssueFromAsk(data, issueSource, now)
 			if err != nil {
 				return err
 			}
@@ -2201,17 +2205,11 @@ func createIssueFromAsk(data *domain.Bootstrap, ask domain.Ask, now time.Time) (
 			return domain.Issue{}, errNotFound
 		}
 		template := data.IssueTemplates[index]
-		if teamID == "" {
-			teamID = template.TeamID
-		}
 		if description == "" {
 			description = template.Body
 		}
 		priority, templatePriority, stateID, assigneeID, projectID = template.Priority, true, template.StateID, template.AssigneeID, template.ProjectID
 		labelIDs = slices.Clone(template.LabelIDs)
-	}
-	if teamID == "" && len(data.Teams) > 0 {
-		teamID = data.Teams[0].ID
 	}
 	teamIndex := slices.IndexFunc(data.Teams, func(item domain.Team) bool { return item.ID == teamID })
 	if teamIndex < 0 {

@@ -255,14 +255,14 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":             "58ac6d2528e689f5bfcd052fed47fb5145f11ea8b1529315b776397e81aa26a3",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go": "a547df91eba7c42069cb8f4733a351c7e9644466770f93783f587670a085f514",
+		"../../cmd/server/advanced_features.go": "98c42c97d8eb339d81c5ace1f7fff075b8d133a27096a772f4816242861b3672",
 		"../../cmd/server/loop_settings.go":     "361b730dfef0e64732600c547696de5d3ac84be49b6c9465cad13101f02d2a1f",
 		// Dashboard counts keep the same metadata and SQL reader through the final widget.
 		"../../cmd/server/dashboards_content_search.go": "f48bcc9e159d0260c553d5874e8520dc6a1e0b5722f5d1cf7fc85d8092261c8d",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Issue creation reads the request policy synchronously. Only the selected team ID reaches the writer.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "86a9a0db8a9761cda33716cac791966224dff7a16a102864a14b9974e3619881",
+		"../../cmd/server/main.go":               "daa0e799bfc8addb26045f86f1cab07a2df07c616e2a0b0ecb84094bda51e1e8",
 		"../../cmd/server/notification_state.go": "f9009ca986253e3c1b8f984e3a67e17b8248ed62f47b2c177b9bc1f6953931f1",
 		"../../cmd/server/personal_data.go":      "5868814afd22a92d4a1567497e535f977d2b4decefd1ce3bb47151ebba0bfef8",
 		"../../cmd/server/cold_dispatch.go":      "0dd8285cd2e6a6300bda4b04764eb4e18c98158d8caf8fa1db2b5856f42f77d8",
@@ -281,7 +281,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// A bounded read is asked to leave them out of its own projection
 		// (a context flag only; no new source, scope filter or carrier).
 		"../../cmd/server/issue_bootstrap_stream.go": "c5d28b9e7e11afbb72ec072d04cde64d9bc72f0bbb8719ccbb9738a3862508fd",
-		"../../cmd/server/issue_create_targets.go":   "f341a713ce9f04f26f57bde5b629a4a529a48b7256087228a9695fd3a6612dc8",
+		"../../cmd/server/issue_create_targets.go":   "76d0c94f41e1bcf10efd1321fd2375e485d79e20a9d9a980a5a8207ac7d87e01",
 		// Create policy keeps its installed generation and projection under the returned release.
 		"issue_create_policy.go": "116fb1896a77fd4867edebbb7e66eaf1ca65f42c9d4800dab910db0651ecacb4",
 		// A point PATCH refreshes from the outer context after the failed read closes.

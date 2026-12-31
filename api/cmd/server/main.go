@@ -3658,17 +3658,11 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	var created domain.Issue
 	if !s.authDisabled && input.TeamID == "" {
-		// The records handler has already read this request's team policy.
-		data, access, err := s.requestIssueQueryAccess(r)
-		if err != nil {
-			issueRequestAccessError(w, r, err)
+		teamID, ok := s.requestDefaultIssueTeam(w, r)
+		if !ok {
 			return
 		}
-		input.TeamID = defaultIssueTeam(r, data, access)
-		if input.TeamID == "" {
-			writeError(w, http.StatusBadRequest, errIssueTeamRequired.Error())
-			return
-		}
+		input.TeamID = teamID
 	}
 	var templateViewer templateAccess
 	if input.TemplateID != "" {
@@ -3715,7 +3709,14 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var created domain.Project
-	if !s.authDisabled && len(input.TeamIDs) == 0 {
+	if !s.authDisabled && len(input.TeamIDs) == 0 && input.TemplateID != "" {
+		// Template issues without their own team inherit the project team.
+		teamID, ok := s.requestDefaultIssueTeam(w, r)
+		if !ok {
+			return
+		}
+		input.TeamIDs = []string{teamID}
+	} else if !s.authDisabled && len(input.TeamIDs) == 0 {
 		projected, err := s.store.PagedWorkspaceMetadata(r.Context(), workspaceKey(r), authUser(r).ID)
 		if writeAuthCheckFailure(w, err) {
 			return
