@@ -588,13 +588,23 @@ try {
   await writeJSON(join(output, 'browser.json'), status)
 }
 
-if (status.infrastructure.length || status.scenarios.length !== selectedProfiles.length || status.scenarios.some(scenario =>
+// The artifact expires. Keep the slowest reactions in the log, so a miss of
+// the limit can be compared with other days.
+for (const { name, journeys } of status.scenarios) {
+  const slowest = journeys.flatMap(journey => journey.actions.filter(action => Number.isFinite(action.feedbackMs))
+    .map(action => ({ text: `${journey.name} / ${action.name} ${action.feedbackMs} ms`, ms: action.feedbackMs })))
+    .sort((a, b) => b.ms - a.ms).slice(0, 8)
+  console.log(`${name} slowest feedback: ${slowest.map(item => item.text).join(' | ')}`)
+}
+
+const failed = status.scenarios.filter(scenario =>
   scenario.error || scenario.requestProblems?.length || scenario.consoleErrors?.length || scenario.writeP95Ms >= 2000 ||
   (!groupsOnly && (!scenario.workload || scenario.workload.admissionError || scenario.workload.failures.length)) ||
-  scenario.journeys.some(journey => journey.error || journey.errors.length || journey.actions.some(action => action.problems.length)))) {
+  scenario.journeys.some(journey => journey.error || journey.errors.length || journey.actions.some(action => action.problems.length)))
+if (status.infrastructure.length || status.scenarios.length !== selectedProfiles.length || failed.length) {
   process.exitCode = 1
-  // The artifact expires, so name what failed in the log too.
-  for (const { name, error, writeP95Ms, requestProblems = [], consoleErrors = [], workload, journeys } of status.scenarios) {
+  if (status.infrastructure.length) console.error('infrastructure', JSON.stringify(status.infrastructure.slice(0, 5)))
+  for (const { name, error, writeP95Ms, requestProblems = [], consoleErrors = [], workload, journeys } of failed) {
     console.error(name + ' failed', JSON.stringify({
       error, writeP95Ms, admissionError: workload?.admissionError, workloadFailures: workload?.failures?.slice(0, 5),
       requests: requestProblems.slice(0, 10).map(({ method, path, status, ms, problems }) => ({ method, path, status, ms, problems })),

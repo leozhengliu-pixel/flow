@@ -122,6 +122,10 @@ async function walk(writer, arm) {
     }
     edit.visibleMs = Date.now() - edit.sent
     assert.ok(edit.visibleMs <= report.visibleLimitMs, step + ' project name arrived late')
+    // An editor refused during the installation reconnects while its page stays
+    // open. Leaving earlier would abandon the retry. The final check reports it.
+    await poll(() => monitor.errors.every(error => !error.message.startsWith('WebSocket connection to ') ||
+      socketRecovered(error, monitor.sockets)), 15000).catch(() => {})
   }
 
   try {
