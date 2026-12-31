@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { runJourneys } from './journeys.mjs'
-import { armVisibleFeedback, requestFailures, steps, watch, watchRefresh } from './observe.mjs'
+import { armVisibleFeedback, requestFailures, socketRecovered, steps, watch, watchRefresh } from './observe.mjs'
 
 test('context closure bounds worker requests without a terminal event', t => {
   const origin = 'http://127.0.0.1:8080'
@@ -272,6 +272,36 @@ test('budget failures name the action and distinguish feedback, writes and dupli
   assert.match(line, /Save link.*write 2000 ms.*<2000 ms/)
   assert.match(line, /2 successful creates.*1/)
   assert.doesNotMatch(line, /Fast action/)
+})
+
+test('a refused socket is expected only after the same tab connects again', () => {
+  const context = new EventEmitter()
+  const monitor = watch(context, 'http://127.0.0.1:8080')
+  const pages = [new EventEmitter(), new EventEmitter()]
+  for (const page of pages) context.emit('page', page)
+  const url = 'ws://127.0.0.1:8080/api/realtime/socket?workspace=w'
+  function connect(page, live) {
+    const socket = new EventEmitter()
+    socket.url = () => url
+    page.emit('websocket', socket)
+    if (live) socket.emit('framereceived', { payload: '{}' })
+  }
+  function refuse(status) {
+    pages[0].emit('console', { type: () => 'error', location: () => ({ url: '' }),
+      text: () => `WebSocket connection to '${url}' failed: Error during WebSocket handshake: Unexpected response code: ${status}` })
+    return monitor.errors.at(-1)
+  }
+  connect(pages[0], false)
+  const refused = refuse(503)
+  assert.equal(monitor.errors.length, 1)
+  connect(pages[1], true)
+  connect(pages[0], false)
+  assert.equal(socketRecovered(refused, monitor.sockets), false)
+  connect(pages[0], true)
+  assert.equal(socketRecovered(refused, monitor.sockets), true)
+  const denied = refuse(403)
+  connect(pages[0], true)
+  assert.equal(socketRecovered(denied, monitor.sockets), false)
 })
 
 test('only the injected batch conflict is expected, including its resource error', () => {

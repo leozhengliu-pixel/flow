@@ -593,4 +593,14 @@ if (status.infrastructure.length || status.scenarios.length !== selectedProfiles
   (!groupsOnly && (!scenario.workload || scenario.workload.admissionError || scenario.workload.failures.length)) ||
   scenario.journeys.some(journey => journey.error || journey.errors.length || journey.actions.some(action => action.problems.length)))) {
   process.exitCode = 1
+  // The artifact expires, so name what failed in the log too.
+  for (const { name, error, writeP95Ms, requestProblems = [], consoleErrors = [], workload, journeys } of status.scenarios) {
+    console.error(name + ' failed', JSON.stringify({
+      error, writeP95Ms, admissionError: workload?.admissionError, workloadFailures: workload?.failures?.slice(0, 5),
+      requests: requestProblems.slice(0, 10).map(({ method, path, status, ms, problems }) => ({ method, path, status, ms, problems })),
+      errors: consoleErrors.slice(0, 10).map(({ tab, path, message }) => ({ tab, path, message: message.slice(-200) })),
+      journeys: journeys.filter(journey => journey.error || journey.errors.length || journey.actions.some(action => action.problems.length))
+        .map(({ name, error, errors, actions }) => ({ name, error, errors: errors.slice(0, 5), actions: actions.filter(action => action.problems.length).map(({ name, problems }) => ({ name, problems })) })),
+    }, null, 1))
+  }
 }

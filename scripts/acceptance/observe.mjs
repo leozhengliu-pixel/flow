@@ -69,8 +69,8 @@ export async function watchRefresh(context, origin, report) {
 }
 
 export function watch(context, origin, injected, onRequest) {
-  const requests = [], errors = []
-  const monitor = { requests, errors, signingIn: false }
+  const requests = [], errors = [], sockets = []
+  const monitor = { requests, errors, sockets, signingIn: false }
   const pending = new Map()
   let pageCount = 0
   const tabs = new WeakMap()
@@ -105,6 +105,12 @@ export function watch(context, origin, injected, onRequest) {
       navigations.delete(page)
       // Chromium can discard a document without a terminal event for every request.
       endRequests('new-document', item => item.tab === tab && item.ordinal < navigation.ordinal)
+    })
+    page.on('websocket', socket => {
+      const item = { at: Date.now(), tab, path: new URL(socket.url()).pathname }
+      sockets.push(item)
+      // Only an open socket carries frames.
+      socket.on('framereceived', () => { item.live = true })
     })
     page.on('pageerror', error => errors.push({ at: Date.now(), tab: tabs.get(page), message: error.message }))
     page.on('console', entry => {
@@ -157,6 +163,14 @@ export function watch(context, origin, injected, onRequest) {
   context.on('requestfinished', request => finish(request))
   context.on('requestfailed', request => finish(request, request.failure()?.errorText ?? 'request failed'))
   return monitor
+}
+
+// A server that installs a held reload refuses new sockets with 503 and the
+// page tries again. The browser logs every refusal. It is expected only when
+// a later socket of the same tab works.
+export function socketRecovered(error, sockets) {
+  return error.message.startsWith('WebSocket connection to ') && error.message.includes('Unexpected response code: 503') &&
+    sockets.some(socket => socket.tab === error.tab && socket.at >= error.at && socket.live && error.message.includes(socket.path))
 }
 
 export function requestFailures(request, at = Date.now()) {

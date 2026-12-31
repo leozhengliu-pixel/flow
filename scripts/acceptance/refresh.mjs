@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { api, ownerToken } from './load.mjs'
 import { checkSimilarIssues, issueRows, poll } from './journeys.mjs'
-import { p95, visible, writeJSON } from './observe.mjs'
+import { p95, socketRecovered, visible, writeJSON } from './observe.mjs'
 import { openRefreshIssue, openRefreshList, withPair } from './refresh-pair.mjs'
 
 const { chromium } = createRequire(new URL('../../web/package.json', import.meta.url))('playwright')
@@ -216,9 +216,11 @@ async function walk(writer, arm) {
     }
     await browser.close()
     report.get = summarize(monitor.requests)
-    report.consoleErrors = monitor.errors.length
-    report.errorSources = monitor.errors.map(({ at, tab, path, message }) => ({
-      at, tab, path, network: message.match(/net::ERR_[A-Z_]+/)?.[0], message: message.slice(0, 200),
+    const errors = monitor.errors.filter(error => !socketRecovered(error, monitor.sockets))
+    report.socketRefusals = monitor.errors.length - errors.length
+    report.consoleErrors = errors.length
+    report.errorSources = errors.map(({ at, tab, path, message }) => ({
+      at, tab, path, network: message.match(/net::ERR_[A-Z_]+/)?.[0], message: message.slice(-200),
     }))
     report.assetFailures = monitor.requests.filter(item => item.path.startsWith('/assets/') && (item.error || item.status >= 400))
     for (const item of monitor.requests) {
