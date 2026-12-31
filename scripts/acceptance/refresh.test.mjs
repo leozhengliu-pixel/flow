@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { checkSimilarIssues } from './journeys.mjs'
-import { openRefreshIssue, openRefreshList } from './refresh-pair.mjs'
+import { openRefreshIssue, openRefreshList, quietNetwork } from './refresh-pair.mjs'
 
 test('the issue tab starts compact while the list stays desktop', async () => {
   const browser = {
@@ -57,4 +57,12 @@ test('the opened relay shows its three peers in ranked order', () => {
   assert.throws(() => checkSimilarIssues(matches.slice(0, 1)), assert.AssertionError)
   assert.throws(() => checkSimilarIssues(matches.toReversed()), assert.AssertionError)
   assert.throws(() => checkSimilarIssues(['HB01-8\nSearch results ignore archived filter (#21)', ...matches.slice(1)]), assert.AssertionError)
+})
+
+test('the browser opens only after the host interfaces stop changing', async () => {
+  let seconds = 0
+  const wait = async () => { seconds++ }
+  await quietNetwork({ read: () => ({ veth: Math.min(seconds, 4) }), wait })
+  assert.equal(seconds, 10)
+  await assert.rejects(quietNetwork({ read: () => seconds, wait }), /kept changing/)
 })

@@ -591,7 +591,7 @@ try {
 // The artifact expires. Keep the slowest reactions in the log, so a miss of
 // the limit can be compared with other days.
 for (const { name, journeys } of status.scenarios) {
-  const slowest = journeys.flatMap(journey => journey.actions.filter(action => Number.isFinite(action.feedbackMs))
+  const slowest = journeys.flatMap(journey => journey.actions.filter(action => !action.navigation && Number.isFinite(action.feedbackMs))
     .map(action => ({ text: `${journey.name} / ${action.name} ${action.feedbackMs} ms`, ms: action.feedbackMs })))
     .sort((a, b) => b.ms - a.ms).slice(0, 8)
   console.log(`${name} slowest feedback: ${slowest.map(item => item.text).join(' | ')}`)

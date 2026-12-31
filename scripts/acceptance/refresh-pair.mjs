@@ -3,11 +3,26 @@ import { execFile } from 'node:child_process'
 import { once } from 'node:events'
 import { writeFile } from 'node:fs/promises'
 import { connect, createServer } from 'node:net'
+import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import { Transform } from 'node:stream'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { poll } from './journeys.mjs'
 import { timeout, watchRefresh } from './observe.mjs'
+
+// Containers that start or stop change the interfaces of the host. Chromium
+// then aborts its downloads with ERR_NETWORK_CHANGED, so open it afterwards.
+export async function quietNetwork({ read = networkInterfaces, wait = sleep, quiet = 5, limit = 30 } = {}) {
+  let last, same = 0
+  for (let second = 0; second < limit && same < quiet; second++) {
+    const now = JSON.stringify(read())
+    same = now === last ? same + 1 : 0
+    last = now
+    await wait(1000)
+  }
+  if (same < quiet) throw new Error('host network interfaces kept changing')
+}
 
 export async function openRefreshList(browser, base, session, report) {
   const desktop = { width: 1440, height: 900 }

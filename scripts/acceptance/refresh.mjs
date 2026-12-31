@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { api, ownerToken } from './load.mjs'
 import { checkSimilarIssues, issueRows, poll } from './journeys.mjs'
 import { p95, socketRecovered, visible, writeJSON } from './observe.mjs'
-import { openRefreshIssue, openRefreshList, withPair } from './refresh-pair.mjs'
+import { openRefreshIssue, openRefreshList, quietNetwork, withPair } from './refresh-pair.mjs'
 
 const { chromium } = createRequire(new URL('../../web/package.json', import.meta.url))('playwright')
 const seed = JSON.parse(await readFile(join(process.env.ACCEPTANCE_SEED_DIR, 'seed.json'), 'utf8'))
@@ -73,6 +73,7 @@ async function walk(writer, arm) {
   const session = await ownerToken()
   const request = api(session, seed.workspace, 'refresh')
   await (await request('PATCH', '/api/account/settings', { language: 'en-US' })).json()
+  await quietNetwork()
   const browser = await chromium.launch({ headless: true })
   const { context, list, monitor, desktop } = await openRefreshList(browser, base, session, report)
   let page = list

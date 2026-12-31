@@ -258,8 +258,8 @@ export function steps(context, page, monitor, output, scenario, onJourney, touch
   let journey, actions
   const label = () => `.${actions.length}`
   const short = error => String(error.message ?? error).replace(/\x1b\[[0-9;]*m/g, '').split('\n').slice(0, 4).join(' ').slice(0, 500)
-  const newAction = (name, { write, firstUsable }) => ({
-    name, at: Date.now(), feedbackMs: null, completionMs: null, problems: [], write: Boolean(write), ...(firstUsable && { firstUsable }),
+  const newAction = (name, { write, firstUsable, navigation }) => ({
+    name, at: Date.now(), feedbackMs: null, completionMs: null, problems: [], write: Boolean(write), ...(firstUsable && { firstUsable }), ...(navigation && { navigation: true }),
   })
   async function measure(entry, { click, hover, button, act, done, feedback, frameFeedback, write, firstUsable, navigation }) {
     const match = write && (item => item.method === write.method && (typeof write.path === 'string' ? item.path === write.path : write.path.test(item.path)))
