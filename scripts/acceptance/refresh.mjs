@@ -209,11 +209,6 @@ async function walk(writer, arm) {
       })).catch(() => null)
     }
     console.error(`${step} failed`, { ...monitor.describeStep(step), issueTab: report.issueTab })
-    // Tell a reload of a tab from one document that was recorded twice.
-    console.error('documents', JSON.stringify(report.documents), 'document requests', JSON.stringify(
-      monitor.requests.filter(item => item.type === 'document' || item.path.startsWith('/assets/') && (item.error || item.status >= 400))
-        .map(({ at, tab, path, type, status, error }) => ({ at, tab, path, type, status, error }))), 'page errors', JSON.stringify(
-      monitor.errors.map(({ at, tab, path, message }) => ({ at, tab, path, message: message.slice(0, 160) }))))
     throw error
   } finally {
     for (const handle of new Set([listScreen, screen])) {
@@ -223,7 +218,7 @@ async function walk(writer, arm) {
     report.get = summarize(monitor.requests)
     report.consoleErrors = monitor.errors.length
     report.errorSources = monitor.errors.map(({ at, tab, path, message }) => ({
-      at, tab, path, network: message.match(/net::ERR_[A-Z_]+/)?.[0],
+      at, tab, path, network: message.match(/net::ERR_[A-Z_]+/)?.[0], message: message.slice(0, 200),
     }))
     report.assetFailures = monitor.requests.filter(item => item.path.startsWith('/assets/') && (item.error || item.status >= 400))
     for (const item of monitor.requests) {
@@ -237,6 +232,11 @@ try {
   assert.ok(report.reloadMs.some(ms => ms > 3000), 'no completed shared reload longer than 3s')
   assert.deepEqual(report.problems, [])
   assert.equal(report.consoleErrors, 0, 'browser errors')
+} catch (error) {
+  // The artifact expires. Keep what tells a page reload or a lost file from a fault of this script in the log.
+  const { problems, errorSources, assetFailures, documents } = report
+  console.error('refresh evidence', JSON.stringify({ problems, errorSources, assetFailures, documents }, null, 1))
+  throw error
 } finally {
   await writeJSON(join(process.env.ACCEPTANCE_ARTIFACTS, 'refresh.json'), report)
 }
