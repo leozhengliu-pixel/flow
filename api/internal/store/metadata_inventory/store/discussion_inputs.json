@@ -5,14 +5,13 @@
     "loadIssueDiscussionInputs": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Owned installed inputs for bounded issue discussions, scoped issue point writes and comment actions. The selection includes ordered mention and existence headers, full selected user references, team/state/label references, four-field project summaries, notification preferences, push flags, ordered thread subscriptions, raw team timezone and summary flags. The caller owns SQL containers, actor attribution, role, request markers and lazy hooks. TestDiscussionInputsLiteralReferences checks warm and SQL-reloaded selection, duplicate precedence, the current generation and output release. The discussion writer goldens check commit and retry behavior for these selected inputs.",
+      "reason": "Owned installed inputs for bounded issue discussions and scoped issue point writes. The selection includes ordered mention and existence headers, full selected user references, team/state/label references, four-field project summaries, notification preferences, push flags, ordered thread subscriptions, raw team timezone and summary flags. The caller owns SQL containers, actor attribution, role, request markers and lazy hooks. TestDiscussionInputsLiteralReferences checks warm and SQL-reloaded selection, duplicate precedence, the current generation and output release. The discussion writer goldens check commit and retry behavior for these selected inputs.",
       "accessors": [
         "storedWorkspace"
       ],
       "temperature": "hot",
       "temperatureReason": "Shared native input selection for HOT comment writes.",
       "callers": [
-        "store/SQLiteStore.mutateBoundedCommentActionProposal",
         "store/SQLiteStore.mutateBoundedIssueDiscussion",
         "store/SQLiteStore.mutateBoundedScopedIssuePoint"
       ]

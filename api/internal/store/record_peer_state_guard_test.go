@@ -100,7 +100,6 @@ func TestPinnedReadGuardStoredWorkspaceCallers(t *testing.T) {
 		"bounded_discussion_write.go:mutateBoundedIssueDiscussion":              1,
 		"chat_request_ask_write.go:CreateChatRequestAsk":                        1,
 		"coding_environments.go:migrateWorkspaceCodingEnvironments":             1,
-		"comment_action_write.go:mutateBoundedCommentActionProposal":            1,
 		"content_offload.go:SweepOffloadedContent":                              1,
 		"coverage_loadtest_seed.go:seedSyntheticBatchBounded":                   1,
 		"coverage_loadtest_seed.go:workspaceStateBytesBounded":                  1,
