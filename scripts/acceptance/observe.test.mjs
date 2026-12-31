@@ -207,6 +207,35 @@ for (const { samples, failed, error } of [
   })
 }
 
+test('budget failures name the action and distinguish feedback, writes and duplicate creates', async t => {
+  const output = await mkdtemp(join(tmpdir(), 'flow-budget-'))
+  t.after(() => rm(output, { recursive: true, force: true }))
+  const log = t.mock.method(console, 'log', () => {})
+  let now = 1000
+  t.mock.method(Date, 'now', () => now)
+  const write = { method: 'POST', path: '/resources', status: 201, unique: true }
+  const requests = []
+  const page = {
+    url: () => 'http://localhost', async screenshot() {},
+    async waitForResponse() { return { status: () => 201, json: async () => ({}) } },
+  }
+  const meter = steps({}, page, { requests, errors: [] }, output, 'desktop-en')
+  await meter.run('project-resource-link', async () => {
+    await meter.step('Open submenu', { act: async () => { now += 300 } })
+    await meter.step('Save link', { write, act: async () => {
+      requests.push({ ...write, at: now }, { ...write, at: now })
+      now += 2000
+    } })
+    await meter.step('Fast action', { act: async () => { now += 299 } })
+  }, { trace: false })
+  const line = log.mock.calls[0].arguments[0]
+  assert.match(line, /desktop-en project-resource-link: budget failure/)
+  assert.match(line, /Open submenu.*feedback 300 ms.*<300 ms/)
+  assert.match(line, /Save link.*write 2000 ms.*<2000 ms/)
+  assert.match(line, /2 successful creates.*1/)
+  assert.doesNotMatch(line, /Fast action/)
+})
+
 test('only the injected batch conflict is expected, including its resource error', () => {
   const origin = 'http://127.0.0.1:8080'
   const context = new EventEmitter()

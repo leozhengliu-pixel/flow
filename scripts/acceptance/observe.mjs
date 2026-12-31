@@ -5,6 +5,7 @@ import { join } from 'node:path'
 export const timeout = 16_000
 const feedbackBudgetMs = 300
 const feedbackBudgetProblem = `feedback budget: <${feedbackBudgetMs} ms`
+const writeBudgetMs = 2000
 const livePath = '/api/realtime/events'
 const anonymousPaths = new Set(['/api/auth/session', '/api/account/bootstrap'])
 const expectedAnonymous = request => request.method === 'GET' && anonymousPaths.has(request.path) && request.status === 401 && request.anonymous
@@ -286,11 +287,15 @@ export function steps(context, page, monitor, output, scenario, onJourney, touch
       entry.writeRequests = writes.map(({ status, path, at, firstByteMs, ms, requestId }) => ({
         status, path, dispatchMs: at - entry.at, firstByteMs, ms, requestId,
       }))
-      if (write.unique && writes.filter(item => item.status === write.status).length > 1) entry.problems.push('more than one successful create')
+      if (write.unique) {
+        const count = writes.filter(item => item.status === write.status).length
+        if (count > 1) entry.problems.push(`${count} successful creates (expected 1)`)
+      }
     }
     if (!navigation && (entry.feedbackMs === null || entry.feedbackMs >= feedbackBudgetMs)) entry.problems.push(feedbackBudgetProblem)
-    if (entry.completionMs === null || firstUsable && entry.completionMs >= (firstUsable === 'warm' ? 3000 : 6000)) {
-      entry.problems.push(firstUsable ? `${firstUsable} first usable page budget` : 'action did not complete')
+    const usableBudgetMs = firstUsable === 'warm' ? 3000 : 6000
+    if (entry.completionMs === null || firstUsable && entry.completionMs >= usableBudgetMs) {
+      entry.problems.push(firstUsable ? `${firstUsable} first usable page ${entry.completionMs} ms (expected <${usableBudgetMs} ms)` : 'action did not complete')
     }
     if (entry.error !== undefined) throw new Error(entry.error)
     return response
@@ -323,8 +328,13 @@ export function steps(context, page, monitor, output, scenario, onJourney, touch
     record.errors = monitor.errors.slice(errorFrom)
     record.requests = monitor.requests.filter(item => item.at >= record.at && item.at <= record.end)
     const badRequest = record.requests.some(item => requestFailures(item, record.end).length)
-    const actionFailure = actions.some(action => action.problems.length || action.write && action.completionMs >= 2000)
-    if (record.error || record.errors.length || badRequest || actionFailure) {
+    const failures = actions.flatMap((action, index) => {
+      const problems = action.problems.map(problem => problem === feedbackBudgetProblem
+        ? `feedback ${action.feedbackMs === null ? 'missing' : action.feedbackMs + ' ms'} (expected <${feedbackBudgetMs} ms)` : problem)
+      if (action.write && action.completionMs >= writeBudgetMs) problems.push(`write ${action.completionMs} ms (expected <${writeBudgetMs} ms)`)
+      return problems.length ? [`#${index + 1} ${action.name}: ${problems.join(', ')}`] : []
+    })
+    if (record.error || record.errors.length || badRequest || failures.length) {
       await mkdir(dir, { recursive: true })
       const basename = join(dir, name)
       record.screenshot = await page.screenshot({ path: `${basename}.png`, timeout: 3000 })
@@ -334,7 +344,8 @@ export function steps(context, page, monitor, output, scenario, onJourney, touch
       }, error => { record.traceError = short(error) })
     } else if (trace) await context.tracing.stopChunk()
     await onJourney?.(record)
-    console.log(`${scenario} ${name}: ${record.error ?? (record.errors.length || badRequest ? 'browser or request failure' : actionFailure ? 'budget failure' : 'completed')}`)
+    const budget = failures.length ? 'budget failure ' + failures.join(' | ') : 'completed'
+    console.log(`${scenario} ${name}: ${record.error ?? (record.errors.length || badRequest ? 'browser or request failure' : budget)}`)
     return record
   }
   return { run, step }
