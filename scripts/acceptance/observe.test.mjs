@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
+import { runJourneys } from './journeys.mjs'
 import { armVisibleFeedback, requestFailures, steps, watch, watchRefresh } from './observe.mjs'
 
 test('context closure bounds worker requests without a terminal event', t => {
@@ -109,6 +110,43 @@ test('keyboard feedback waits for the requested key and destination', async () =
   browser.paint(430)
   observation.stop()
   assert.equal(await observation.result, 180)
+})
+
+test('project pin menus time the opening input and the requested team row', async () => {
+  const page = {
+    on() {}, locator() { return this }, getByRole() { return this }, getByLabel() { return this },
+    filter() { return this }, first() { return this }, nth() { return this }, async fill() {},
+  }
+  const options = new Map()
+  const stop = new Error('reached pin')
+  const meter = {
+    run: (name, body) => name === 'project-resource-link' && body(),
+    step(name, step) {
+      options.set(name, step.frameFeedback)
+      if (name === 'Save the project link') return { id: 'link' }
+      if (name === 'Pin project link to the team') throw stop
+    },
+  }
+  const seed = { teams: [{ id: 'team' }], teamNames: ['Harbor Team 01'] }
+  await assert.rejects(runJourneys({ page, seed, meter, prefix: 'test' }), stop)
+  for (const [action, input, key, other, wanted] of [
+    ['Open the project link menu', 'pointerdown', undefined, 'Edit', 'Pin to team'],
+    ['Open Pin to team submenu', 'keydown', 'ArrowRight', 'Harbor Team 02', 'Harbor Team 01'],
+    ['Pin project link to the team', 'click', undefined, 'Harbor Team 02', 'Harbor Team 01'],
+  ]) {
+    const feedback = options.get(action)
+    assert.ok(feedback, action)
+    const browser = frameFixture()
+    const observation = browser.arm(feedback)
+    browser.paint(350)
+    browser.send(input, key)
+    browser.show(feedback.selector, other)
+    browser.paint(380)
+    browser.show(feedback.selector, wanted)
+    browser.paint(430)
+    observation.stop()
+    assert.equal(await observation.result, 80, action)
+  }
 })
 
 test('search feedback measures the exact result from Enter', async () => {

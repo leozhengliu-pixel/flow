@@ -270,14 +270,26 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
       frameFeedback: { selector: linkSelector, hidden: '.project-detail-page__form-dialog[role="dialog"]' },
     })
     const resourceMenu = linkRow.locator('..').locator('button').first()
-    const pinTo = menu(/Pin to team|固定到团队/)
+    const pinLabel = /Pin to team|固定到团队/
+    const pinTo = menu(pinLabel)
     const selectedTeam = checked => page.getByRole('menuitemcheckbox', { name: asText(seed.teamNames[0]), checked }).first()
+    const teamFeedback = checked => ({
+      selector: '.project-resource-submenu [role="menuitemcheckbox"]' + (checked === undefined ? '' : `[aria-checked="${checked}"]`),
+      text: seed.teamNames[0],
+    })
     async function openPinMenu() {
-      await click('Open the project link menu', resourceMenu, visible(pinTo))
-      await act('Open Pin to team submenu', () => pinTo.press('ArrowRight'), visible(selectedTeam()))
+      await click('Open the project link menu', resourceMenu, visible(pinTo), {
+        frameFeedback: { input: 'pointerdown', selector: '.project-resource-action-menu[data-kind="link"] [role="menuitem"]', text: pinLabel },
+      })
+      await act('Open Pin to team submenu', () => pinTo.press('ArrowRight'), visible(selectedTeam()), {
+        frameFeedback: { key: 'ArrowRight', ...teamFeedback() },
+      })
     }
+    const togglePin = (name, checked) => click(name, selectedTeam(!checked), visible(selectedTeam(checked)), {
+      write: patch(`${resources}/${resource.id}`), frameFeedback: teamFeedback(checked),
+    })
     await openPinMenu()
-    const pinned = await click('Pin project link to the team', selectedTeam(false), visible(selectedTeam(true)), { write: patch(`${resources}/${resource.id}`) })
+    const pinned = await togglePin('Pin project link to the team', true)
     assert.ok(pinned.pinnedTeamIds.includes(team.id))
     await page.keyboard.press('Escape')
     await page.keyboard.press('Escape')
@@ -298,7 +310,7 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
       await visible(second.locator(`.project-overview__resource a[href="${url}"]`))()
     } finally { await second.close() }
     await openPinMenu()
-    const unpinned = await click('Unpin project link from the team', selectedTeam(true), visible(selectedTeam(false)), { write: patch(`${resources}/${resource.id}`) })
+    const unpinned = await togglePin('Unpin project link from the team', false)
     assert.ok(!unpinned.pinnedTeamIds?.includes(team.id))
     if (pinFailure) throw pinFailure
     const { resources: teamResources } = await read(`/api/teams/${team.id}/resources`)
