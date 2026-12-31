@@ -100,6 +100,17 @@ func TeamKeyTaken(data *Bootstrap, key, exceptID string) bool {
 	return ok && id != exceptID
 }
 
+// FirstActiveTeamID preserves the order of the supplied teams. Callers with
+// a viewer must restrict the list to that viewer's allowed destinations.
+func FirstActiveTeamID(teams []Team) string {
+	for _, team := range teams {
+		if team.ArchivedAt == nil && team.RetiredAt == nil {
+			return team.ID
+		}
+	}
+	return ""
+}
+
 func TeamIndex(data *Bootstrap, id string) int {
 	EnsureTeamDirectory(data)
 	index, ok := data.TeamByID[id]

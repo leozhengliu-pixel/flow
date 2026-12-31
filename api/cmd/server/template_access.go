@@ -166,8 +166,8 @@ func issueCreateTemplateUsable(data *domain.Bootstrap, viewer templateAccess, in
 	if target == "" {
 		target = template.TeamID
 	}
-	if target == "" && len(data.Teams) > 0 {
-		target = data.Teams[0].ID
+	if target == "" && viewer.all {
+		target = domain.FirstActiveTeamID(data.Teams)
 	}
 	return issueTemplateUsableBy(data, viewer, template, target)
 }
@@ -203,8 +203,8 @@ func askIssueTeam(data *domain.Bootstrap, viewer templateAccess, ask domain.Ask)
 		}
 	}
 	if target == "" {
-		if viewer.all && len(data.Teams) > 0 {
-			target = data.Teams[0].ID
+		if viewer.all {
+			target = domain.FirstActiveTeamID(data.Teams)
 		} else {
 			target = defaultIssueTeam(viewer.data, viewer.access, viewer.keyTeams)
 		}
