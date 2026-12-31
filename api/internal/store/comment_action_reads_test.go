@@ -12,6 +12,19 @@ import (
 // subscription, so a traversal of the installed directory is visible even
 // when every SQL query selects a constant number of rows.
 func TestCommentActionClaimReads(t *testing.T) {
+	checkCommentActionReads(t, false)
+}
+
+func TestCommentActionAppendReads(t *testing.T) {
+	checkCommentActionReads(t, true)
+}
+
+func checkCommentActionReads(t *testing.T, appending bool) {
+	t.Helper()
+	phase := "claim"
+	if appending {
+		phase = "append"
+	}
 	useProductionAggregateLookups(t)
 	measure := func(size int) taskCostSample {
 		t.Helper()
@@ -35,7 +48,16 @@ func TestCommentActionClaimReads(t *testing.T) {
 		}
 		repairDiscussionJournal(t, f)
 		if err := f.MutateWorkspace(WithColdWork(t.Context(), "discussion fixture"), f.ws, "test.discussion_directory", "", nil, func(data *domain.Bootstrap) error {
-			data.ThreadSubscriptions = append(data.ThreadSubscriptions, subscriptions...)
+			if appending {
+				for _, sub := range subscriptions {
+					data.CommentActions = append(data.CommentActions, domain.CommentAction{
+						ID: sub.IssueID + "-other", IssueID: sub.IssueID, CommentID: sub.CommentID, CommentVersion: 1,
+						TargetUserID: f.actor.ID, Status: "dismissed", Action: "subIssue", Arguments: domain.CommentActionArguments{Title: "Other"}, CreatedAt: f.at,
+					})
+				}
+			} else {
+				data.ThreadSubscriptions = append(data.ThreadSubscriptions, subscriptions...)
+			}
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -47,6 +69,11 @@ func TestCommentActionClaimReads(t *testing.T) {
 		}
 		f.view = coldIncrementalReloadedView(t, f.scaleFixture, f.ws)
 
+		if appending {
+			if err := writeTestCommentAction(scaleResourceOutputContext(t), f, false, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
 		// Only this view uses the counting pools. Preserve the writer's
 		// capture mode and prepare SQLite statements on their own pool.
 		db := taskCostDatabase(t, config, f.db)
@@ -65,18 +92,18 @@ func TestCommentActionClaimReads(t *testing.T) {
 		defer metadataLogicalSpoolCounting.Store(metadataLogicalSpoolCounting.Load())
 		count := CountMetadataReadsForTesting()
 		before := count()
-		err := writeTestCommentAction(ctx, f, false, nil)
+		err := writeTestCommentAction(ctx, f, appending, nil)
 		sample.spool = count().SpoolBytes - before.SpoolBytes
 		sql := sample.sql()
 		t.Logf("issues=%d statements=%d SQL rows=%d result bytes=%d metadata bytes=%d", size, sample.statements, sql.rows, sql.bytes, sample.spool)
 		if err != nil || sql.rows == 0 || sample.statements == 0 {
-			t.Fatalf("claim with %d issues: %v", size, err)
+			t.Fatalf("%s with %d issues: %v", phase, size, err)
 		}
 		return sample
 	}
 	small, large := measure(50), measure(2000)
-	if small.sql().rows != large.sql().rows || small.statements != large.statements || large.spool > small.spool {
-		t.Errorf("claim reads changed from 50 to 2000 issues: SQL rows %d to %d, statements %d to %d, metadata bytes %d to %d",
-			small.sql().rows, large.sql().rows, small.statements, large.statements, small.spool, large.spool)
+	if small.sql().rows != large.sql().rows || small.statements != large.statements || (!appending && large.spool > small.spool) {
+		t.Errorf("%s reads changed from 50 to 2000 issues: SQL rows %d to %d, statements %d to %d, metadata bytes %d to %d",
+			phase, small.sql().rows, large.sql().rows, small.statements, large.statements, small.spool, large.spool)
 	}
 }
