@@ -1069,6 +1069,7 @@ dialect	./cmd/server	TestIssueCommentPushDeliveries
 dialect	./cmd/server	TestIssueCommentRealtimeProjection
 dialect	./cmd/server	TestIssueContextDuringPeerLag
 dialect	./cmd/server	TestIssueCreateDefaultTeamAccess
+dialect	./cmd/server	TestIssueCreateDefaultTeamSources
 dialect	./cmd/server	TestIssueCreateDuringProjectProgressRefresh
 dialect	./cmd/server	TestIssueCreateHiddenTeamStateAnswersLikeUnknown
 dialect	./cmd/server	TestIssueCreateProjectSessionHTTP

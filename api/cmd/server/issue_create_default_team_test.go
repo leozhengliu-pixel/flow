@@ -8,6 +8,7 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
+	"flow/api/internal/store"
 )
 
 func TestIssueCreateDefaultTeamAccess(t *testing.T) {
@@ -75,5 +76,54 @@ func TestIssueCreateDefaultTeamAccess(t *testing.T) {
 			}
 		})
 		authRequest[any](t, admin, http.MethodPost, api+"/issues", map[string]string{"title": "Explicit", "teamId": first}, ws, http.StatusForbidden)
+	})
+}
+
+func TestIssueCreateDefaultTeamSources(t *testing.T) {
+	testPrivateTeamReference(t, func(t *testing.T, f scalePlatformFixture) {
+		ws, api := f.data.Workspace.URLKey, f.host.URL+"/api"
+		joined := createReferenceTeam(t, f, "JOIN", false)
+		admin, user := resourceAccessScaleJoin(t, f, "Issue admin", idgen.New("issue-")+"@example.test", "admin", joined.ID)
+		bundle, err := json.Marshal(domain.MigrationBundle{Issues: []domain.Issue{{ID: "source", Title: "Imported"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		const jobID = "default-team-import"
+		if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.default_team_sources", "", nil, func(data *domain.Bootstrap) error {
+			first := &data.Teams[0]
+			first.Private = true
+			settings := data.TeamSettings[first.ID]
+			settings.Access = "private"
+			data.TeamSettings[first.ID] = settings
+			data.MigrationJobs = append(data.MigrationJobs, domain.MigrationJob{ID: jobID, UserID: user.ID, Target: "flow", Status: "mapping", Bundle: bundle})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		check := func(t *testing.T, id string) {
+			t.Helper()
+			issue := authRequest[domain.Issue](t, admin, http.MethodGet, api+"/issue-records/"+id, nil, ws, http.StatusOK)
+			if issue.Team.ID != joined.ID {
+				t.Fatalf("team = %q, want %q", issue.Team.ID, joined.ID)
+			}
+		}
+		t.Run("ask approval", func(t *testing.T) {
+			authRequest[any](t, f.admin, http.MethodPatch, api+"/workspace/preferences", map[string]any{"featureFlags": map[string]bool{"asks": true}}, ws, http.StatusOK)
+			ask := authRequest[domain.Ask](t, admin, http.MethodPost, api+"/asks", map[string]string{"title": "Request"}, ws, http.StatusCreated)
+			approved := authRequest[domain.Ask](t, admin, http.MethodPost, api+"/asks/"+ask.ID+"/decision", map[string]string{"decision": "approved"}, ws, http.StatusOK)
+			check(t, approved.IssueID)
+		})
+		t.Run("project template", func(t *testing.T) {
+			template := authRequest[domain.ProjectTemplate](t, admin, http.MethodPost, api+"/project-templates", map[string]any{"name": "Plan", "issues": []map[string]string{{"title": "Start"}}}, ws, http.StatusCreated)
+			project := authRequest[domain.Project](t, admin, http.MethodPost, api+"/projects", map[string]string{"templateId": template.ID}, ws, http.StatusCreated)
+			page := authRequest[store.IssueRecordPage](t, admin, http.MethodGet, api+"/issue-records?projectId="+project.ID, nil, ws, http.StatusOK)
+			if len(page.Items) != 1 || page.Items[0].Team.ID != joined.ID {
+				t.Fatalf("expected one template issue in %q, got %d issues", joined.ID, len(page.Items))
+			}
+		})
+		t.Run("unmapped import", func(t *testing.T) {
+			job := authRequest[domain.MigrationJob](t, admin, http.MethodPost, api+"/migrations/"+jobID+"/execute", map[string]string{"target": "flow"}, ws, http.StatusOK)
+			check(t, findMigrationMapping(&job, "issue", "source").TargetID)
+		})
 	})
 }
