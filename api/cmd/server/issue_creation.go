@@ -65,14 +65,18 @@ func createIssueInWorkspace(data *domain.Bootstrap, input domain.IssueCreateInpu
 		number = nextIssueNumber(data.Issues)
 	}
 	now := time.Now().UTC()
-	team := data.Teams[0]
-	if input.TeamID != "" {
-		index := slices.IndexFunc(data.Teams, func(team domain.Team) bool { return team.ID == input.TeamID })
-		if index < 0 {
-			return "", errInvalid
+	// Authenticated requests already have an authorized destination.
+	if input.TeamID == "" {
+		input.TeamID = domain.FirstActiveTeamID(data.Teams)
+		if input.TeamID == "" {
+			return "", errIssueTeamRequired
 		}
-		team = data.Teams[index]
 	}
+	teamIndex := slices.IndexFunc(data.Teams, func(team domain.Team) bool { return team.ID == input.TeamID })
+	if teamIndex < 0 {
+		return "", errInvalid
+	}
+	team := data.Teams[teamIndex]
 	if team.ArchivedAt != nil {
 		return "", errInvalid
 	}

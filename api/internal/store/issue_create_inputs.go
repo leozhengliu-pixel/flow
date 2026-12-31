@@ -123,8 +123,8 @@ func (s *SQLiteStore) beginIssueCreateInputs(ctx context.Context, source *metada
 			effective.LabelIDs = template.LabelIDs
 		}
 	}
-	if effective.TeamID == "" && len(data.Teams) != 0 {
-		effective.TeamID = data.Teams[0].ID
+	if effective.TeamID == "" {
+		effective.TeamID = domain.FirstActiveTeamID(data.Teams)
 	}
 	read.effective, read.children = effective, children
 	teams, err := read.keys(ctx, effective.TeamID)

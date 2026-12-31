@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Creating an issue without a team now picks the first team where you can create, read and edit issues. If none is available, Flow asks for a team ID.
 - On single-server installations, deleting or editing an issue comment now skips unrelated members’ notification settings and devices.
 - On MySQL, search finds text with a single letter or digit between spaces or punctuation, such as “UTF-8”, “don’t”, “v2.0” or “add a button”.
 - Team member batches and confirmed app access revocations continue in the original workspace when you switch workspaces. Signing out or changing accounts stops the next request. If you switch workspaces while moving a skill or converting a label or group, Flow tells you when it kept the original alongside the new copy.
