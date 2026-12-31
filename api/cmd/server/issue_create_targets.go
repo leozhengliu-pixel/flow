@@ -51,7 +51,7 @@ func (s *server) boundedIssueCreateTargets(w http.ResponseWriter, r *http.Reques
 				releases = append(releases, projected.Close)
 				data.Users = projected.Data.Users
 			}
-		} else if input.TeamID != "" && input.TemplateID == "" && (input.AssigneeID == nil || *input.AssigneeID == "") {
+		} else if input.TemplateID == "" && (input.AssigneeID == nil || *input.AssigneeID == "") {
 			policy, selected, close, err := installed.IssueCreatePolicy(r.Context(), authUser(r).ID)
 			if err != nil {
 				return fail(err)
@@ -136,21 +136,21 @@ func (s *server) boundedIssueCreateTargets(w http.ResponseWriter, r *http.Reques
 	return data, installed, release, true
 }
 
-func (s *server) boundedIssueCreateDefaultTeam(r *http.Request) (domain.Bootstrap, func(), error) {
-	installed, found, err := s.store.BeginInstalledMetadataRead(r.Context(), workspaceKey(r))
-	if err != nil || !found {
-		if err == nil {
-			err = store.ErrAuthForbidden
+const errIssueTeamRequired = invalidField("teamId is required because no team is available for issue creation")
+
+// VisibleTeamIDs follows workspace order and applies content access to the
+// complete team hierarchy. A key can narrow the result without hiding a parent
+// from that check. Creation also requires an active team in the directory.
+func defaultIssueTeam(r *http.Request, data domain.Bootstrap, access store.IssueRecordAccess) string {
+	teams, restricted := requestKeyTeams(r)
+	for _, id := range access.VisibleTeamIDs {
+		if restricted && !slices.Contains(teams, id) {
+			continue
 		}
-		return domain.Bootstrap{}, nil, err
+		index := slices.IndexFunc(data.Teams, func(team domain.Team) bool { return team.ID == id })
+		if index >= 0 && data.Teams[index].RetiredAt == nil && store.TeamRowVisible(data, id, data.Viewer.ID, data.ViewerRole) {
+			return id
+		}
 	}
-	projected, err := installed.ProjectedWorkspace(r.Context(), authUser(r).ID)
-	if err != nil {
-		installed.Close()
-		return domain.Bootstrap{}, nil, err
-	}
-	return projected.Data, func() {
-		projected.Close()
-		installed.Close()
-	}, nil
+	return ""
 }

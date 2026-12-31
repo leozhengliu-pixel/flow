@@ -171,9 +171,7 @@
       "status": "reviewed",
       "accessors": [
         "Bootstrap",
-        "BootstrapForUser",
-        "MutateWorkspaceWithAggregate",
-        "PagedWorkspaceMetadata"
+        "MutateWorkspaceWithAggregate"
       ],
       "temperature": "hot",
       "temperatureReason": "Reachable from POST /api/issues",
@@ -181,7 +179,7 @@
         "POST /api/issues (server/main.go:952)",
         "server/server.createIssueRecord"
       ],
-      "reason": "Bounded mode uses the owned default-team policy read, then the unchanged createIssueInWorkspace callback through the bounded record creation dispatcher. issue creation proves literal legacy/warm/reloaded creation responses, all canonical metadata/issue/content rows, sequence, notifications, audits, events, webhook/realtime and installed postimages across principals/credentials, templates, workflow/triage/SLA actions, cancellation, concurrent creators, stale sequences/custom-ID collisions, ContentState and legal 4MiB ASCII/escaped large descriptions. Selected native inputs retain original ordinals/defaults. Owned old-row preimages and independent callback/row/content/event encoding phases preserve atomic publication with zero full decodes and released work. Flag-off forwards to the literal original writer."
+      "reason": "Default team selection uses the request's issue query access, then the unchanged createIssueInWorkspace callback through the bounded record creation dispatcher. issue creation proves literal legacy/warm/reloaded creation responses, all canonical metadata/issue/content rows, sequence, notifications, audits, events, webhook/realtime and installed postimages across principals/credentials, templates, workflow/triage/SLA actions, cancellation, concurrent creators, stale sequences/custom-ID collisions, ContentState and legal 4MiB ASCII/escaped large descriptions. Selected native inputs retain original ordinals/defaults. Owned old-row preimages and independent callback/row/content/event encoding phases preserve atomic publication with zero full decodes and released work. Flag-off forwards to the literal original writer."
     },
     "createIssueLink": {
       "owner": "P21",

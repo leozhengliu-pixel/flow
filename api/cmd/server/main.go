@@ -3658,38 +3658,17 @@ func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	var created domain.Issue
 	if !s.authDisabled && input.TeamID == "" {
-		var projected domain.Bootstrap
-		var ok bool
-		var err error
-		if store.UsesIssueRecordMutations(r.Context()) {
-			if s.store.BoundedMetadataEnabled() {
-				var release func()
-				projected, release, err = s.boundedIssueCreateDefaultTeam(r)
-				if release != nil {
-					defer finishIssueCreateRead(r.Context(), release)
-				}
-			} else {
-				projected, err = s.store.PagedWorkspaceMetadata(r.Context(), workspaceKey(r), authUser(r).ID)
-			}
-			ok = err == nil
-		} else {
-			projected, ok, err = s.store.BootstrapForUser(r.Context(), workspaceKey(r), authUser(r).ID)
-		}
-		if writeAuthCheckFailure(w, err) {
+		// The records handler has already read this request's team policy.
+		data, access, err := s.requestIssueQueryAccess(r)
+		if err != nil {
+			issueRequestAccessError(w, r, err)
 			return
 		}
-		if err != nil || !ok || len(projected.Teams) == 0 {
-			writeError(w, http.StatusForbidden, "Join a team before creating an issue")
+		input.TeamID = defaultIssueTeam(r, data, access)
+		if input.TeamID == "" {
+			writeError(w, http.StatusBadRequest, errIssueTeamRequired.Error())
 			return
 		}
-		if store.UsesIssueRecordMutations(r.Context()) {
-			filterBootstrapForAPIKey(&projected, r)
-			if len(projected.Teams) == 0 {
-				writeError(w, 403, "Join a permitted team before creating an issue")
-				return
-			}
-		}
-		input.TeamID = projected.Teams[0].ID
 	}
 	var templateViewer templateAccess
 	if input.TemplateID != "" {

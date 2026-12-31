@@ -260,8 +260,9 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Dashboard counts keep the same metadata and SQL reader through the final widget.
 		"../../cmd/server/dashboards_content_search.go": "f48bcc9e159d0260c553d5874e8520dc6a1e0b5722f5d1cf7fc85d8092261c8d",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
+		// Issue creation reads the request policy synchronously. Only the selected team ID reaches the writer.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "147279932a5e1d4c536ac7bc25f3cb4420490156dd088b15b35c54df2bcabfd1",
+		"../../cmd/server/main.go":               "86a9a0db8a9761cda33716cac791966224dff7a16a102864a14b9974e3619881",
 		"../../cmd/server/notification_state.go": "f9009ca986253e3c1b8f984e3a67e17b8248ed62f47b2c177b9bc1f6953931f1",
 		"../../cmd/server/personal_data.go":      "5868814afd22a92d4a1567497e535f977d2b4decefd1ce3bb47151ebba0bfef8",
 		"../../cmd/server/cold_dispatch.go":      "0dd8285cd2e6a6300bda4b04764eb4e18c98158d8caf8fa1db2b5856f42f77d8",
@@ -280,7 +281,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// A bounded read is asked to leave them out of its own projection
 		// (a context flag only; no new source, scope filter or carrier).
 		"../../cmd/server/issue_bootstrap_stream.go": "c5d28b9e7e11afbb72ec072d04cde64d9bc72f0bbb8719ccbb9738a3862508fd",
-		"../../cmd/server/issue_create_targets.go":   "ae31c4be51a160361baa5abc8b6b5f72f0c14de3cd4b1ac25b1ccbbcfc4c0f55",
+		"../../cmd/server/issue_create_targets.go":   "f341a713ce9f04f26f57bde5b629a4a529a48b7256087228a9695fd3a6612dc8",
 		// Create policy keeps its installed generation and projection under the returned release.
 		"issue_create_policy.go": "116fb1896a77fd4867edebbb7e66eaf1ca65f42c9d4800dab910db0651ecacb4",
 		// A point PATCH refreshes from the outer context after the failed read closes.
