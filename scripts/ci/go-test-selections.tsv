@@ -3042,6 +3042,7 @@ dialect	./internal/store	TestCollectionRootPatchLifetime
 dialect	./internal/store	TestCollectionSplitSnapshotAndMapOccurrences
 dialect	./internal/store	TestCollectionSpoolFailureMissingAndCancellation
 dialect	./internal/store	TestCollectionStampAndProperties
+dialect	./internal/store	TestCommentActionClaimReads
 dialect	./internal/store	TestCommentActionConcurrentIssueEdit
 dialect	./internal/store	TestCommentActionIssueHeaderCodecAndBounds
 dialect	./internal/store	TestCommentActionIssueHeaderMatrix
