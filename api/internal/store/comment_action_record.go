@@ -94,8 +94,23 @@ func (s *SQLiteStore) tryCommentAction(ctx context.Context, workspace, eventType
 	if gaps != 0 {
 		return nil, ErrRecordJournalCoverage
 	}
-	a := newSmallRecordAttempt(s, tx, attempt.owner, workspace, base, nil)
+	source, err := s.retainMetadataLogicalSource(ctx, workspace)
+	if err != nil {
+		return nil, err
+	}
+	attempt.owner.source = source
+	if id := source.Stamp().workspaceID; id != "" && id != base.workspaceID {
+		return nil, ErrResourceAccessChanged
+	}
+	a := newSmallRecordAttempt(s, tx, attempt.owner, workspace, base, source)
 	r := &discussionWriteInputs{boundedDiscussionAttempt: attempt, small: a, event: eventType, plainEdit: true, write: &DiscussionWrite{IssueID: p.IssueID, CommentID: p.CommentID}}
+	appending := len(p.Proposed) != 0
+	var plan actionAppendPlan
+	if appending {
+		if err := plan.read(ctx, r); err != nil {
+			return nil, err
+		}
+	}
 	if epoch != "" {
 		if err := lockDocumentJournalMode(ctx, tx); err != nil {
 			return nil, err
@@ -104,9 +119,21 @@ func (s *SQLiteStore) tryCommentAction(ctx context.Context, workspace, eventType
 	if err := r.actionActor(ctx); err != nil {
 		return nil, err
 	}
+	if appending {
+		if err := plan.prepare(ctx, r, p); err != nil {
+			return nil, err
+		}
+	}
 	tx.beginIssueInbox()
 	if err := r.actionTarget(ctx); err != nil {
 		return nil, err
+	}
+	var former map[string]bool
+	if appending {
+		former, err = r.proposalReferences(ctx, p)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err := r.reserveContent(ctx, *data, payload); err != nil {
 		return nil, err
@@ -128,7 +155,11 @@ func (s *SQLiteStore) tryCommentAction(ctx context.Context, workspace, eventType
 	}
 	kept = true
 	stop()
+	if appending {
+		data.FormerMembers = func() map[string]bool { return former }
+	}
 	aggregate, err := mutate(data)
+	data.FormerMembers = nil
 	traceMark(ctx, "mutate")
 	if err != nil {
 		return nil, err
@@ -136,7 +167,7 @@ func (s *SQLiteStore) tryCommentAction(ctx context.Context, workspace, eventType
 	if aggregate != p.IssueID {
 		return nil, ErrBoundedMetadataCoverage
 	}
-	if err := validateCommentActionProposal(before, *data, p, false); err != nil {
+	if err := validateCommentActionProposal(before, *data, p, appending); err != nil {
 		return nil, err
 	}
 	// References and preferences were read at READ COMMITTED. Repeat the
@@ -146,17 +177,26 @@ func (s *SQLiteStore) tryCommentAction(ctx context.Context, workspace, eventType
 	} else if current != base {
 		return nil, ErrConcurrentWrite
 	}
-	if reflect.DeepEqual(before.Comments, data.Comments) {
-		return nil, ErrBoundedMetadataCoverage
-	}
-	if err := r.persist(ctx, before); err != nil {
-		return nil, err
+	var publication *metadataLogicalPublication
+	if appending {
+		publication, err = plan.persist(ctx, r)
+		if err != nil {
+			return nil, err
+		}
+		defer publication.Close()
+	} else {
+		if reflect.DeepEqual(before.Comments, data.Comments) {
+			return nil, ErrBoundedMetadataCoverage
+		}
+		if err := r.persist(ctx, before); err != nil {
+			return nil, err
+		}
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
-	outputs, err := r.actionOutputs(ctx, raw)
+	outputs, err := r.actionOutputs(ctx, raw, publication)
 	if err != nil {
 		return nil, err
 	}
@@ -171,10 +211,24 @@ func (s *SQLiteStore) tryCommentAction(ctx context.Context, workspace, eventType
 			return nil, ErrConcurrentWrite
 		}
 	}
+	if appending {
+		if err := plan.fence(ctx, a); err != nil {
+			return nil, err
+		}
+	}
 	if err := a.insertEvent(ctx, event, nil); err != nil {
 		return nil, err
 	}
-	if err := tx.commit(func() error { return nil }); err != nil {
+	install := func() error {
+		if publication != nil {
+			return publication.Install()
+		}
+		if tx.metadataWritten {
+			s.recordMiss(workspace, base.workspaceID, true, false)
+		}
+		return nil
+	}
+	if err := tx.commit(install); err != nil {
 		if errors.Is(err, ErrCommitOutcomeUnknown) {
 			s.recoverDiscussionEvent(ctx, tx, workspace, event, outputs.RealtimePayload)
 		}
@@ -273,8 +327,32 @@ func (r *discussionWriteInputs) actionTarget(ctx context.Context) error {
 	if err := r.loadReferences(ctx, nil); err != nil {
 		return err
 	}
+	if err := r.actionSettings(ctx); err != nil {
+		return err
+	}
+	// Legacy inline policy fields have no record keys. Only fetch a field
+	// from the root when the manifest says its rows are not authoritative.
+	fields, err := a.store.inlineMetadataFields(ctx, a.tx, a.workspace, "workspaceSettings", "userSettings", "teamSettings", "teams", "users", "labels", "states", "projects")
+	if err != nil {
+		return err
+	}
+	for _, name := range fields {
+		var raw []byte
+		if err := a.tx.QueryRowContext(ctx, "SELECT "+a.store.jsonText("data", name)+" FROM workspace_states WHERE workspace_key=?", a.workspace).Scan(&raw); err != nil {
+			return err
+		}
+		if err := r.owner.reserve(ctx, uint64(len(raw))*8+1024); err != nil {
+			return err
+		}
+		field, _ := metadataFieldByName(name)
+		value := reflect.ValueOf(data).Elem().Field(field.index)
+		value.SetZero()
+		if err := json.Unmarshal(raw, value.Addr().Interface()); err != nil {
+			return err
+		}
+	}
 	refreshIssueReferences(data)
-	return r.actionSettings(ctx)
+	return nil
 }
 
 func (r *discussionWriteInputs) actionSettings(ctx context.Context) error {
@@ -319,7 +397,7 @@ func (r *discussionWriteInputs) actionSettings(ctx context.Context) error {
 	return json.Unmarshal(raw, &data.WorkspaceSettings)
 }
 
-func (r *discussionWriteInputs) actionOutputs(ctx context.Context, raw json.RawMessage) (*metadataAggregatePublication, error) {
+func (r *discussionWriteInputs) actionOutputs(ctx context.Context, raw json.RawMessage, publication *metadataLogicalPublication) (*metadataAggregatePublication, error) {
 	a, id := r.small, r.write.IssueID
 	ref := eventAggregateRef(r.event, id)
 	if ref.Kind == "issues" {
@@ -328,11 +406,10 @@ func (r *discussionWriteInputs) actionOutputs(ctx context.Context, raw json.RawM
 		}, id, false, raw, r.event, true)
 	}
 	// Imported milestone IDs retain the earlier embedded-entity lookup.
-	source, err := a.store.retainMetadataLogicalSource(ctx, a.workspace)
-	if err != nil {
-		return nil, err
+	source := a.source
+	if publication != nil {
+		source = publication.candidate
 	}
-	defer source.Release()
 	overlay, err := boundedDiscussionEventSource(ctx, source, *r.data)
 	if err != nil {
 		return nil, err
