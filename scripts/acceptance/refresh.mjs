@@ -209,6 +209,11 @@ async function walk(writer, arm) {
       })).catch(() => null)
     }
     console.error(`${step} failed`, { ...monitor.describeStep(step), issueTab: report.issueTab })
+    // Tell a reload of a tab from one document that was recorded twice.
+    console.error('documents', JSON.stringify(report.documents), 'document requests', JSON.stringify(
+      monitor.requests.filter(item => item.type === 'document' || item.path.startsWith('/assets/') && (item.error || item.status >= 400))
+        .map(({ at, tab, path, type, status, error }) => ({ at, tab, path, type, status, error }))), 'page errors', JSON.stringify(
+      monitor.errors.map(({ at, tab, path, message }) => ({ at, tab, path, message: message.slice(0, 160) }))))
     throw error
   } finally {
     for (const handle of new Set([listScreen, screen])) {

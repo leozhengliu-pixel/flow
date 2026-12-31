@@ -47,6 +47,7 @@ export async function watchRefresh(context, origin, report) {
     void window.recordRefreshDocument({
       path: location.pathname, width: window.innerWidth, type: performance.getEntriesByType('navigation')[0]?.type,
       assetRecovery: Boolean(sessionStorage.getItem('flow:stale-chunk-reload-at')),
+      loadedAt: performance.timeOrigin,
     })
   }, origin)
   monitor.describeStep = step => {
