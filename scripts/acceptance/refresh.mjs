@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { api, ownerToken } from './load.mjs'
 import { checkSimilarIssues, issueRows, poll } from './journeys.mjs'
 import { p95, visible, writeJSON } from './observe.mjs'
-import { openRefreshList, withPair } from './refresh-pair.mjs'
+import { openRefreshIssue, openRefreshList, withPair } from './refresh-pair.mjs'
 
 const { chromium } = createRequire(new URL('../../web/package.json', import.meta.url))('playwright')
 const seed = JSON.parse(await readFile(join(process.env.ACCEPTANCE_SEED_DIR, 'seed.json'), 'utf8'))
@@ -86,7 +86,7 @@ async function walk(writer, arm) {
     await screen.evaluate((state, rows) => state.track(rows), selector)
   }
 
-  // A new edit starts each leg. Click only once B is building its copy.
+  // A new edit starts each leg. Navigate only once B is building its copy.
   // The actual page requests, including retries, are observed by watch().
   async function during(step, act, currentProject) {
     const name = 'Inspection ' + (report.edits.length + 1)
@@ -105,6 +105,7 @@ async function walk(writer, arm) {
       const path = new URL(response.url()).pathname
       edit.reads.push({ path, status: response.status(), at: response.request().timing().startTime })
       if (!response.ok()) report.problems.push(step + ' ' + path + ' GET ' + response.status())
+      return response
     }
     await act(read)
     await poll(() => edit.hold.end, 6000)
@@ -137,8 +138,7 @@ async function walk(writer, arm) {
       report.scrollBefore = await listScreen.evaluate(state => state.scrollList())
       assert.equal(report.scrollBefore, 300, 'release scroll')
     })
-    // Keep the original list open, as when opening an issue in another tab.
-    // HB01-22 is already on screen, so the click cannot move the list.
+    // Read the link from the visible row without moving the scrolled list.
     const target = list.locator(releaseRows + '[data-issue-row-id="lr-issue-000063"] [data-row-title]')
     assert.equal(await target.innerText(), 'Inspect harbor signal relay R05-B')
     assert.ok(await target.evaluate(node => {
@@ -146,17 +146,12 @@ async function walk(writer, arm) {
       return top > innerHeight / 3 && bottom < innerHeight * 2 / 3
     }), 'HB01-22 outside the scrolled viewport')
     await during('Similar issues', async read => {
-      await read(url => url.pathname === '/api/issue-records/lr-issue-000063/similar', async () => {
-        const [issue] = await Promise.all([
-          context.waitForEvent('page'),
-          target.click({ modifiers: ['Control'] }),
-        ])
-        page = issue
-        await page.bringToFront()
-        await page.waitForLoadState('domcontentloaded')
+      const response = await read(url => url.pathname === '/api/issue-records/lr-issue-000063/similar', async () => {
+        page = await openRefreshIssue(list, target, seed.workspace)
         assert.equal(await page.evaluate(() => window.innerWidth), 760, 'compact issue viewport')
         screen = await page.evaluateHandle(observeScreen)
       })
+      assert.ok(response.request().frame().page() === page, 'similar issues read in the issue tab')
       await track('.similar-issue-open')
       await page.locator('.similar-issue-open').first().scrollIntoViewIfNeeded()
       checkSimilarIssues(await page.locator('.similar-issue-open').allInnerTexts())

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { checkSimilarIssues } from './journeys.mjs'
-import { openRefreshList } from './refresh-pair.mjs'
+import { openRefreshIssue, openRefreshList } from './refresh-pair.mjs'
 
-test('the issue tab starts compact even before the click returns, while the list stays desktop', async () => {
+test('the issue tab starts compact while the list stays desktop', async () => {
   const browser = {
     newContext({ viewport }) {
       return {
@@ -16,6 +16,35 @@ test('the issue tab starts compact even before the click returns, while the list
   const popup = context.newPage()
   assert.deepEqual(list.viewport, { width: 1440, height: 900 })
   assert.deepEqual(popup.viewport, { width: 760, height: 900 })
+})
+
+test('the release link opens in the list context without waiting for a popup event', async () => {
+  const href = 'http://localhost/teamspace/issue/HB01-22/inspect-harbor-signal-relay-r05-b'
+  const calls = []
+  const issue = {
+    async bringToFront() { calls.push('front') },
+    async goto(url, options) { calls.push([url, options.waitUntil]) },
+    url: () => href,
+  }
+  const context = {
+    async waitForEvent(event) { throw new Error('unannounced ' + event) },
+    async newPage() { calls.push('create'); return issue },
+  }
+  const list = { context: () => context, url: () => 'http://localhost/teamspace/release/signals/issues' }
+  const title = link => ({
+    async click() {},
+    evaluate: fn => fn({ closest: selector => {
+      assert.match(selector, /^a\[href\]/)
+      return link
+    } }),
+  })
+  assert.equal(await openRefreshIssue(list, title({ href }), 'teamspace'), issue)
+  assert.deepEqual(calls, ['create', 'front', [href, 'domcontentloaded']])
+  calls.length = 0
+  await assert.rejects(openRefreshIssue(list, title(null), 'teamspace'), /release issue link/)
+  await assert.rejects(openRefreshIssue(list, title({ href: href.replace('HB01-22', 'HB01-23') }), 'teamspace'), /release issue link/)
+  await assert.rejects(openRefreshIssue(list, title({ href: href.replace('localhost', 'example.test') }), 'teamspace'), /release issue link/)
+  assert.deepEqual(calls, [])
 })
 
 test('the opened relay shows its three peers in ranked order', () => {
