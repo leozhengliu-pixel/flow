@@ -51,7 +51,7 @@ func (s *server) boundedIssueCreateTargets(w http.ResponseWriter, r *http.Reques
 				releases = append(releases, projected.Close)
 				data.Users = projected.Data.Users
 			}
-		} else if input.TeamID != "" && input.TemplateID == "" && (input.AssigneeID == nil || *input.AssigneeID == "") {
+		} else if input.TemplateID == "" && (input.AssigneeID == nil || *input.AssigneeID == "") {
 			policy, selected, close, err := installed.IssueCreatePolicy(r.Context(), authUser(r).ID)
 			if err != nil {
 				return fail(err)
@@ -136,21 +136,42 @@ func (s *server) boundedIssueCreateTargets(w http.ResponseWriter, r *http.Reques
 	return data, installed, release, true
 }
 
-func (s *server) boundedIssueCreateDefaultTeam(r *http.Request) (domain.Bootstrap, func(), error) {
-	installed, found, err := s.store.BeginInstalledMetadataRead(r.Context(), workspaceKey(r))
-	if err != nil || !found {
-		if err == nil {
-			err = store.ErrAuthForbidden
-		}
-		return domain.Bootstrap{}, nil, err
-	}
-	projected, err := installed.ProjectedWorkspace(r.Context(), authUser(r).ID)
+const errIssueTeamRequired = invalidField("teamId is required because no team is available for issue creation")
+
+func (s *server) requestDefaultIssueTeam(w http.ResponseWriter, r *http.Request) (string, bool) {
+	// The records handler has already read this request's team policy.
+	data, access, err := s.requestIssueQueryAccess(r)
 	if err != nil {
-		installed.Close()
-		return domain.Bootstrap{}, nil, err
+		issueRequestAccessError(w, r, err)
+		return "", false
 	}
-	return projected.Data, func() {
-		projected.Close()
-		installed.Close()
-	}, nil
+	id := defaultIssueTeam(data, access, issueKeyTeams(r))
+	if id == "" {
+		writeError(w, http.StatusBadRequest, errIssueTeamRequired.Error())
+		return "", false
+	}
+	return id, true
+}
+
+// VisibleTeamIDs follows workspace order and applies content access to the
+// complete team hierarchy. A key can narrow the result without hiding a parent
+// from that check. Creation also requires an active team in the directory.
+func defaultIssueTeam(data domain.Bootstrap, access store.IssueRecordAccess, keyTeams map[string]bool) string {
+	for _, id := range access.VisibleTeamIDs {
+		if keyTeams != nil && !keyTeams[id] {
+			continue
+		}
+		index := slices.IndexFunc(data.Teams, func(team domain.Team) bool { return team.ID == id })
+		if index >= 0 && data.Teams[index].RetiredAt == nil && store.TeamRowVisible(data, id, data.Viewer.ID, data.ViewerRole) {
+			return id
+		}
+	}
+	return ""
+}
+
+func issueKeyTeams(r *http.Request) map[string]bool {
+	if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok && apiKeyTeamRestrictionSelected(key) {
+		return apiKeyTeamSet(key)
+	}
+	return nil
 }

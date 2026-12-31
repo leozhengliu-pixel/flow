@@ -367,6 +367,8 @@ func (s *server) executeMigration(w http.ResponseWriter, r *http.Request) {
 		s.executeLinearMigration(w, r, *job, input.TargetTeamID, input.APIToken)
 		return
 	}
+	// Keep the caller's projected rows and memberships for unmapped issues.
+	viewer := domain.Bootstrap{Viewer: data.Viewer, ViewerRole: data.ViewerRole, Teams: data.Teams, TeamMembers: data.TeamMembers}
 	var updated domain.MigrationJob
 	err = s.store.MutateWorkspace(r.Context(), workspaceKey(r), "migration.executed", id, map[string]any{"target": "flow"}, func(next *domain.Bootstrap) error {
 		current, err := migrationByID(next, id)
@@ -381,7 +383,25 @@ func (s *server) executeMigration(w http.ResponseWriter, r *http.Request) {
 			return errInvalid
 		}
 		current.Status, current.Phase, current.Progress = "running", "entities", 5
-		if err := applyFlowMigration(next, current, bundle, input.TargetTeamID); err != nil {
+		target := input.TargetTeamID
+		if !s.authDisabled && target == "" && migrationNeedsIssueTeam(current, bundle) {
+			// A key may omit an ancestor from the directory. Evaluate the
+			// content boundary against the full team graph before filtering.
+			policy := viewer
+			policy.Teams, policy.TeamSettings = next.Teams, next.TeamSettings
+			store.OmitAdminPrivateTeamsFromDirectory(&policy)
+			rows := teamSet(viewer)
+			for _, team := range policy.Teams {
+				if rows[team.ID] && team.ArchivedAt == nil && team.RetiredAt == nil {
+					target = team.ID
+					break
+				}
+			}
+			if target == "" {
+				return errIssueTeamRequired
+			}
+		}
+		if err := applyFlowMigration(next, current, bundle, target); err != nil {
 			current.Status = "failed"
 			migrationErrorSummary(current, err)
 			return err
@@ -393,6 +413,22 @@ func (s *server) executeMigration(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	respondBudgetedMutation(w, err, http.StatusOK, publicMigration(updated), migrationSizeAdvice)
+}
+
+func migrationNeedsIssueTeam(job *domain.MigrationJob, bundle domain.MigrationBundle) bool {
+	if len(bundle.Issues) == 0 {
+		return false
+	}
+	mapped := make(map[string]bool, len(bundle.Teams))
+	for _, team := range bundle.Teams {
+		mapped[team.ID] = true
+	}
+	for _, mapping := range job.Mappings {
+		if mapping.EntityType == "team" && mapping.Action == "map" && mapping.TargetID != "" {
+			mapped[mapping.SourceID] = true
+		}
+	}
+	return slices.ContainsFunc(bundle.Issues, func(issue domain.Issue) bool { return !mapped[issue.Team.ID] })
 }
 
 func migrationCountsMetadata(counts map[string]int) map[string]any {

@@ -41,13 +41,7 @@ func (s *server) requestTemplateAccess(r *http.Request) (templateAccess, error) 
 	if err != nil {
 		return templateAccess{}, err
 	}
-	result := templateAccess{data: data, access: access, templatePermissions: make(map[string]string, len(data.Teams))}
-	if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok && apiKeyTeamRestrictionSelected(key) {
-		result.keyTeams = make(map[string]bool, len(key.TeamIDs))
-		for _, id := range key.TeamIDs {
-			result.keyTeams[id] = true
-		}
-	}
+	result := templateAccess{data: data, access: access, keyTeams: issueKeyTeams(r), templatePermissions: make(map[string]string, len(data.Teams))}
 	for _, team := range data.Teams {
 		if settings, found := s.store.TeamSettingsFor(data.Workspace.URLKey, team.ID); found {
 			result.templatePermissions[team.ID] = settings.TemplatePermission
@@ -172,8 +166,8 @@ func issueCreateTemplateUsable(data *domain.Bootstrap, viewer templateAccess, in
 	if target == "" {
 		target = template.TeamID
 	}
-	if target == "" && len(data.Teams) > 0 {
-		target = data.Teams[0].ID
+	if target == "" && viewer.all {
+		target = domain.FirstActiveTeamID(data.Teams)
 	}
 	return issueTemplateUsableBy(data, viewer, template, target)
 }
@@ -194,26 +188,31 @@ func (s *server) askTemplateAccess(w http.ResponseWriter, r *http.Request, neede
 	return viewer, true
 }
 
-// askTemplateUsable applies issueTemplateUsableBy to the issue an ask creates
-// from its template (createIssueFromAsk): in the ask's team, else the
-// template's, else the first team.
-func askTemplateUsable(data *domain.Bootstrap, viewer templateAccess, ask domain.Ask) error {
-	if ask.TemplateID == "" {
-		return nil
-	}
-	index := slices.IndexFunc(data.IssueTemplates, func(template domain.IssueTemplate) bool { return template.ID == ask.TemplateID })
-	if index < 0 {
-		return nil
-	}
-	template := data.IssueTemplates[index]
+// Resolve the issue destination independently of the ask's stored team.
+func askIssueTeam(data *domain.Bootstrap, viewer templateAccess, ask domain.Ask) (string, error) {
 	target := ask.TeamID
+	var template *domain.IssueTemplate
+	if ask.TemplateID != "" {
+		index := slices.IndexFunc(data.IssueTemplates, func(item domain.IssueTemplate) bool { return item.ID == ask.TemplateID })
+		if index < 0 {
+			return "", errNotFound
+		}
+		template = &data.IssueTemplates[index]
+		if target == "" {
+			target = template.TeamID
+		}
+	}
 	if target == "" {
-		target = template.TeamID
+		if viewer.all {
+			target = domain.FirstActiveTeamID(data.Teams)
+		} else {
+			target = defaultIssueTeam(viewer.data, viewer.access, viewer.keyTeams)
+		}
 	}
-	if target == "" && len(data.Teams) > 0 {
-		target = data.Teams[0].ID
+	if template != nil {
+		return target, issueTemplateUsableBy(data, viewer, *template, target)
 	}
-	return issueTemplateUsableBy(data, viewer, template, target)
+	return target, nil
 }
 
 // issueTemplateReachable reports whether the viewer sees every team a stored
