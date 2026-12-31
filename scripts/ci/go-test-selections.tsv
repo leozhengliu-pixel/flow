@@ -2310,6 +2310,7 @@ dialect	./cmd/server	TestStaleSweepPeerSettings
 dialect	./cmd/server	TestStaleSweepSettingsDifferential
 dialect	./cmd/server	TestStaleSweepStatements
 dialect	./cmd/server	TestStaleSweepTeamLimit
+dialect	./cmd/server	TestStandaloneCommentActionsConcurrentPATCH
 dialect	./cmd/server	TestStandaloneOpenDocumentSaveWhileThePolicyMoves
 dialect	./cmd/server	TestStandaloneSessionPolicyStatements
 dialect	./cmd/server	TestStartupRepairsCatalogBeforeServingLateWrites
