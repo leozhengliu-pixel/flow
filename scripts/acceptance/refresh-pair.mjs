@@ -7,6 +7,20 @@ import { join } from 'node:path'
 import { Transform } from 'node:stream'
 import { promisify } from 'node:util'
 import { poll } from './journeys.mjs'
+import { timeout, watchRefresh } from './observe.mjs'
+
+export async function openRefreshList(browser, base, session, report) {
+  const desktop = { width: 1440, height: 900 }
+  // The issue can mount before the opening click returns. Only the release
+  // list needs a desktop viewport while the compact issue tab is opening.
+  const context = await browser.newContext({ baseURL: base, viewport: { width: 760, height: 900 }, locale: 'en-US' })
+  context.setDefaultTimeout(timeout)
+  await context.addCookies([{ name: 'flow_clone_session', value: session, url: base, httpOnly: true }])
+  const monitor = await watchRefresh(context, base, report)
+  const list = await context.newPage()
+  await list.setViewportSize(desktop)
+  return { context, list, monitor, desktop }
+}
 
 const exec = promisify(execFile)
 const docker = async (...args) => (await exec('docker', args)).stdout.trim()

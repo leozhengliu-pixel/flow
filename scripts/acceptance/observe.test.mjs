@@ -314,6 +314,7 @@ test('refresh counts top-level documents from startup and rejects a reload in ei
       const frame = { page: () => page }
       page.mainFrame = () => frame
       globals.location.pathname = index ? '/issue' : '/team'
+      globals.innerWidth = index ? 760 : 1440
       globals.performance = { getEntriesByType: () => [{ type }] }
       globals.recordRefreshDocument = data => binding({ page, frame }, data)
       context.emit('request', {
@@ -327,6 +328,7 @@ test('refresh counts top-level documents from startup and rejects a reload in ei
     navigate(1, 'navigate')
     context.emit('page', pages[1])
     monitor.checkDocuments()
+    assert.deepEqual(report.documents.map(doc => doc.width), [1440, 760])
     // A worker fetch and a frame navigation create no new top-level document.
     context.emit('request', {
       url: () => origin + '/issue', method: () => 'GET', resourceType: () => 'fetch',
@@ -368,4 +370,32 @@ test('refresh keeps the step, refusal and each later records request', async () 
   assert.equal(first.surface, 'local-store')
   assert.equal(first.cursor, true)
   assert.equal(first.retryAfter, '1')
+})
+
+test('the refresh trace distinguishes an aborted issue read from a different similar response', async () => {
+  const origin = 'http://127.0.0.1:8080'
+  const context = new EventEmitter()
+  context.exposeBinding = context.addInitScript = () => {}
+  const report = { edits: [{ step: 'Similar issues' }] }
+  await watchRefresh(context, origin, report)
+  const get = path => {
+    const request = {
+      url: () => origin + path, method: () => 'GET', resourceType: () => 'fetch',
+      frame: () => null, serviceWorker: () => null, failure: () => ({ errorText: 'net::ERR_ABORTED' }),
+    }
+    context.emit('request', request)
+    return request
+  }
+  const manifest = get('/api/sync/manifest')
+  context.emit('response', { request: () => manifest, status: () => 200, headers: () => ({}) })
+  context.emit('requestfailed', get('/api/issue-records/HB01-22'))
+  const other = get('/api/issue-records/lr-issue-000060/similar?limit=5')
+  context.emit('response', { request: () => other, status: () => 200, headers: () => ({}) })
+  get('/api/issue-records/lr-issue-000063/similar?limit=5')
+  assert.deepEqual(report.trace.map(item => [item.step, item.path, item.status, item.error]), [
+    ['Similar issues', '/api/sync/manifest', 200, undefined],
+    ['Similar issues', '/api/issue-records/HB01-22', undefined, 'net::ERR_ABORTED'],
+    ['Similar issues', '/api/issue-records/lr-issue-000060/similar', 200, undefined],
+    ['Similar issues', '/api/issue-records/lr-issue-000063/similar', undefined, undefined],
+  ])
 })

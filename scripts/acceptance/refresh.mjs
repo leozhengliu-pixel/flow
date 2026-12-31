@@ -4,13 +4,12 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { api, ownerToken } from './load.mjs'
 import { checkSimilarIssues, issueRows, poll } from './journeys.mjs'
-import { p95, timeout, visible, watchRefresh, writeJSON } from './observe.mjs'
-import { withPair } from './refresh-pair.mjs'
+import { p95, visible, writeJSON } from './observe.mjs'
+import { openRefreshList, withPair } from './refresh-pair.mjs'
 
 const { chromium } = createRequire(new URL('../../web/package.json', import.meta.url))('playwright')
 const seed = JSON.parse(await readFile(join(process.env.ACCEPTANCE_SEED_DIR, 'seed.json'), 'utf8'))
 const base = process.env.ACCEPTANCE_URL
-const desktop = { width: 1440, height: 900 }
 const report = { visibleLimitMs: 8000, edits: [], problems: [] }
 const releaseRows = '.flow-release-issues [data-issue-row-id]'
 const projectLink = '.sidebar-favorite-link[href*="/project/"]'
@@ -75,11 +74,7 @@ async function walk(writer, arm) {
   const request = api(session, seed.workspace, 'refresh')
   await (await request('PATCH', '/api/account/settings', { language: 'en-US' })).json()
   const browser = await chromium.launch({ headless: true })
-  const context = await browser.newContext({ baseURL: base, viewport: desktop, locale: 'en-US' })
-  context.setDefaultTimeout(timeout)
-  await context.addCookies([{ name: 'flow_clone_session', value: session, url: base, httpOnly: true }])
-  const monitor = await watchRefresh(context, base, report)
-  const list = await context.newPage()
+  const { context, list, monitor, desktop } = await openRefreshList(browser, base, session, report)
   let page = list
   const go = async key => {
     await page.keyboard.press('g')
@@ -158,9 +153,8 @@ async function walk(writer, arm) {
         ])
         page = issue
         await page.bringToFront()
-        // The issue detail pane shows Similar issues in compact layout.
-        await page.setViewportSize({ width: 760, height: 900 })
         await page.waitForLoadState('domcontentloaded')
+        assert.equal(await page.evaluate(() => window.innerWidth), 760, 'compact issue viewport')
         screen = await page.evaluateHandle(observeScreen)
       })
       await track('.similar-issue-open')
@@ -208,6 +202,22 @@ async function walk(writer, arm) {
     report.scrollAfter = await listScreen.evaluate(state => state.scrollTop())
     assert.equal(report.scrollAfter, report.scrollBefore, 'release scroll after return')
     monitor.checkDocuments()
+  } catch (error) {
+    const step = report.edits.at(-1)?.step ?? 'startup'
+    const reads = report.trace.filter(item => item.step === step).map(({ tab, path, status, error }) =>
+      `${tab ?? '-'} ${path} ${status ?? error ?? 'pending'}`)
+    const tabs = report.documents.map(({ path, width }) => `${path} (${width}px)`)
+    if (step === 'Similar issues' && page !== list) {
+      report.issueTab = await page.evaluate(() => ({
+        path: location.pathname, width: window.innerWidth,
+        preview: Boolean(document.querySelector('.issue-loading-preview')),
+        detail: Boolean(document.querySelector('.issue-view:not(.issue-loading-preview)')),
+        compactProperties: Boolean(document.querySelector('.issue-property-fields .issue-mobile-properties')),
+        matches: document.querySelectorAll('.similar-issue-open').length,
+      })).catch(() => null)
+    }
+    console.error(`${step} failed`, { tabs, reads, issueTab: report.issueTab })
+    throw error
   } finally {
     for (const handle of new Set([listScreen, screen])) {
       if (handle) report.problems.push(...await handle.evaluate(state => [...state.problems]).catch(() => ['document replaced']))

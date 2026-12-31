@@ -25,7 +25,8 @@ export async function watchRefresh(context, origin, report) {
       item.navigation = request.isNavigationRequest()
       item.worker = Boolean(request.serviceWorker())
       item.redirect = Boolean(request.redirectedFrom())
-    } else return
+    } else if (item.method !== 'GET' || !(item.path.startsWith('/api/issue-records/') ||
+      anonymousPaths.has(item.path) || item.path === '/api/sync/manifest' || item.path === '/api/sync/changes')) return
     item.step = report.edits.at(-1)?.step ?? 'startup'
     report.trace.push(item)
   })
@@ -39,7 +40,7 @@ export async function watchRefresh(context, origin, report) {
   await context.addInitScript(origin => {
     if (window !== top || location.origin !== origin) return
     void window.recordRefreshDocument({
-      path: location.pathname, type: performance.getEntriesByType('navigation')[0]?.type,
+      path: location.pathname, width: window.innerWidth, type: performance.getEntriesByType('navigation')[0]?.type,
       assetRecovery: Boolean(sessionStorage.getItem('flow:stale-chunk-reload-at')),
     })
   }, origin)

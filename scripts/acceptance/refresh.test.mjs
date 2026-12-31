@@ -1,6 +1,22 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { checkSimilarIssues } from './journeys.mjs'
+import { openRefreshList } from './refresh-pair.mjs'
+
+test('the issue tab starts compact even before the click returns, while the list stays desktop', async () => {
+  const browser = {
+    newContext({ viewport }) {
+      return {
+        on() {}, setDefaultTimeout() {}, addCookies() {}, exposeBinding() {}, addInitScript() {},
+        newPage: () => ({ viewport, setViewportSize(size) { this.viewport = size } }),
+      }
+    },
+  }
+  const { context, list } = await openRefreshList(browser, 'http://localhost', '', {})
+  const popup = context.newPage()
+  assert.deepEqual(list.viewport, { width: 1440, height: 900 })
+  assert.deepEqual(popup.viewport, { width: 760, height: 900 })
+})
 
 test('the opened relay shows its three peers in ranked order', () => {
   const matches = [
