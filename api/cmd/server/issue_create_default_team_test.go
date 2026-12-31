@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
@@ -126,4 +127,44 @@ func TestIssueCreateDefaultTeamSources(t *testing.T) {
 			check(t, findMigrationMapping(&job, "issue", "source").TargetID)
 		})
 	})
+}
+
+func TestIssueCreateDefaultTeamApplication(t *testing.T) {
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f := apiKeyScopeFixture(t, repo)
+			token, _ := apiKeyScopeCredential(t, f, "app", "selected", []string{"scope-public"}, []string{"read", "write"})
+			issue := bearerCustomerJSON[domain.Issue](t, f.host.URL+"/api/issues", http.MethodPost, token, f.data.Workspace.URLKey, map[string]string{"title": "Application"}, http.StatusCreated)
+			if issue.Team.ID != "scope-public" {
+				t.Fatalf("application default team = %q", issue.Team.ID)
+			}
+		})
+	}
+}
+
+func TestIssueCreateDefaultTeamActive(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	unavailable := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	f.editBaseline = func(data *domain.Bootstrap) {
+		data.Teams = append([]domain.Team{
+			{ID: "archived-default", Key: "ARC", ArchivedAt: &unavailable},
+			{ID: "retired-default", Key: "RET", RetiredAt: &unavailable},
+		}, data.Teams...)
+	}
+	for _, source := range []string{"installed", "warm", "reloaded"} {
+		t.Run(source, func(t *testing.T) {
+			service := f.reset(t, source)
+			// The key names only the child. Its private parent still governs content.
+			key := &domain.APIKey{ID: "child-only", TeamRestriction: "selected", TeamIDs: []string{f.child}, Scopes: []string{"read", "write"}}
+			closed := issueCreationCreate(t, f, service, f.data.Viewer, key, map[string]any{"title": "Child"}, false, false)
+			if closed.Code != http.StatusBadRequest || !strings.Contains(closed.Body.String(), "teamId is required") {
+				t.Errorf("child-only create = %d, want 400 requiring teamId", closed.Code)
+			}
+			w := issueCreationCreate(t, f, service, f.data.Viewer, nil, map[string]any{"title": "Active team"}, true, false)
+			var issue domain.Issue
+			if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &issue) != nil || issue.Team.ID != f.data.Teams[0].ID {
+				t.Fatalf("development create = %d, team %q, want %q", w.Code, issue.Team.ID, f.data.Teams[0].ID)
+			}
+		})
+	}
 }
