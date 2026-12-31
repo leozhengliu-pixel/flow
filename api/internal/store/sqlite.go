@@ -1862,7 +1862,7 @@ func (s *SQLiteStore) dispatchMutation(ctx context.Context, workspaceKey, eventT
 			return s.mutateBoundedScopedImage(ctx, workspaceKey, eventType, payload, &commentActionResolveProfile{resolution: resolution}, mutate)
 		}
 		if commentActionProposalEvent(ctx, eventType) && IsIssueDiscussionMutation(ctx) {
-			return s.mutateBoundedCommentActionProposal(ctx, workspaceKey, eventType, payload, mutate)
+			return s.writeCommentAction(ctx, workspaceKey, eventType, payload, mutate)
 		}
 		if _, selected := cycleScheduleMaintenance(ctx); selected && eventType == "cycles.automatically_maintained" {
 			return s.mutateBoundedCycleSchedule(ctx, workspaceKey, eventType, payload, mutate)

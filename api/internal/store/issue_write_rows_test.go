@@ -293,6 +293,7 @@ func TestIssueWritesKeepRowsStoredMeanwhile(t *testing.T) {
 		t.Run(fmt.Sprintf("%s/bounded=%t", writer.name, writer.bounded), func(t *testing.T) {
 			f := issueRows(t, writer.bounded, 5)
 			sent, calls := 0, 0
+			var erased chan error
 			during := func(*domain.Bootstrap) {
 				if calls++; calls > 1 {
 					return
@@ -315,7 +316,16 @@ func TestIssueWritesKeepRowsStoredMeanwhile(t *testing.T) {
 				if err := f.store(ctx); err != nil {
 					t.Error("store", err)
 				}
-				if err := f.other.ErasePersonFromWorkspace(ctx, f.workspace, "p21-person"); err != nil {
+				if writer.name == "comment_action_write" {
+					// This callback runs under the row locks of its short
+					// transaction. The removal may wait for the commit.
+					erased = make(chan error, 1)
+					go func() {
+						ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+						defer cancel()
+						erased <- f.other.ErasePersonFromWorkspace(ctx, f.workspace, "p21-person")
+					}()
+				} else if err := f.other.ErasePersonFromWorkspace(ctx, f.workspace, "p21-person"); err != nil {
 					t.Error("erase", err)
 				}
 			}
@@ -328,7 +338,13 @@ func TestIssueWritesKeepRowsStoredMeanwhile(t *testing.T) {
 					}
 				})
 			}
-			if err := writer.run(t, f, ctx, callback); err != nil {
+			err := writer.run(t, f, ctx, callback)
+			if erased != nil {
+				if err := <-erased; err != nil {
+					t.Error("erase", err)
+				}
+			}
+			if err != nil {
 				t.Fatalf("write: %v", err)
 			}
 			if calls != 1 {

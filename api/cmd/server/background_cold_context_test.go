@@ -74,7 +74,7 @@ var reviewed = map[string]string{
 		"(mutateBoundedIssueSuggestions) and an output owner; flag off it only adds the renumbering marker.",
 	"server/server.queueCommentActions -> server/server.generateCommentActions: background context.Background()": "The comment-action generator " +
 		"outlives its request. Its writes select the bounded proposal writer (store.ContextWithCommentActionProposal with IsIssueDiscussionMutation: " +
-		"mutateBoundedCommentActionProposal) and its read is BeginIssueBootstrapRead's bounded projection.",
+		"writeCommentAction) and its read is BeginIssueBootstrapRead's bounded projection.",
 	"server/main -> store/OpenDatabaseContext: background context.Background()":                               openStage,
 	"server/metadataPrepare -> store/OpenDatabaseForMaintenance: background context.Background()":             openStage,
 	"server/recordJournalCaptureCommand -> store/OpenDatabaseForMaintenance: background context.Background()": openStage,

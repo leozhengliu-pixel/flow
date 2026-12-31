@@ -537,6 +537,7 @@ dialect	./cmd/server	TestCollaborationSocketRetriesBusyJoin
 dialect	./cmd/server	TestCommentActionReadAllocations
 dialect	./cmd/server	TestCommentActionReadOutcomes
 dialect	./cmd/server	TestCommentActionReadRoutesDifferential
+dialect	./cmd/server	TestCommentActionRecheckAfterInference
 dialect	./cmd/server	TestCommentActionsDuringPeerLag
 dialect	./cmd/server	TestCommentDeletionOwnAndForeign
 dialect	./cmd/server	TestCommentDoesNotWaitForEventReceivers
@@ -2314,6 +2315,7 @@ dialect	./cmd/server	TestStaleSweepPeerSettings
 dialect	./cmd/server	TestStaleSweepSettingsDifferential
 dialect	./cmd/server	TestStaleSweepStatements
 dialect	./cmd/server	TestStaleSweepTeamLimit
+dialect	./cmd/server	TestStandaloneCommentActionsConcurrentPATCH
 dialect	./cmd/server	TestStandaloneOpenDocumentSaveWhileThePolicyMoves
 dialect	./cmd/server	TestStandaloneSessionPolicyStatements
 dialect	./cmd/server	TestStartupRepairsCatalogBeforeServingLateWrites
@@ -3046,9 +3048,15 @@ dialect	./internal/store	TestCollectionRootPatchLifetime
 dialect	./internal/store	TestCollectionSplitSnapshotAndMapOccurrences
 dialect	./internal/store	TestCollectionSpoolFailureMissingAndCancellation
 dialect	./internal/store	TestCollectionStampAndProperties
+dialect	./internal/store	TestCommentActionAppendReads
+dialect	./internal/store	TestCommentActionClaimAcrossStores
+dialect	./internal/store	TestCommentActionClaimReads
+dialect	./internal/store	TestCommentActionConcurrentAppendAndResolution
+dialect	./internal/store	TestCommentActionConcurrentIssueEdit
 dialect	./internal/store	TestCommentActionIssueHeaderCodecAndBounds
 dialect	./internal/store	TestCommentActionIssueHeaderMatrix
 dialect	./internal/store	TestCommentActionIssueHeaderOwnership
+dialect	./internal/store	TestCommentActionRowsAndEvents
 dialect	./internal/store	TestCommentActionsBodyIndependent
 dialect	./internal/store	TestCommentActionsCancellationAdmission
 dialect	./internal/store	TestCommentActionsOutputOwner

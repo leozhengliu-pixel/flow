@@ -324,6 +324,15 @@ func (c taskCostConnector) Connect(context.Context) (driver.Conn, error) {
 
 type taskCostConn struct{ driver.Conn }
 
+// Keep argument-free commands on the driver's direct path. The store
+// observer counts executions, while the row meter below measures queries.
+func (c taskCostConn) ExecContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Result, error) {
+	if exec, ok := c.Conn.(driver.ExecerContext); ok && len(args) == 0 {
+		return exec.ExecContext(ctx, q, args)
+	}
+	return nil, driver.ErrSkip
+}
+
 func (c taskCostConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
 	cost := ctx.Value(taskCostKey{}).(*taskCostSample)
 	start := time.Now()

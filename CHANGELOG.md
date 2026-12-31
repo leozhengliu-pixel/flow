@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- You can edit other issues while Flow saves suggested actions for a comment.
 - Creating an issue without a team now picks the first team where you can create, read and edit issues. If none is available, Flow asks for a team ID.
 - On single-server installations, deleting or editing an issue comment now skips unrelated members’ notification settings and devices.
 - On MySQL, search finds text with a single letter or digit between spaces or punctuation, such as “UTF-8”, “don’t”, “v2.0” or “add a button”.
