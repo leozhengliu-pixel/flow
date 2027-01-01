@@ -123,6 +123,8 @@ func (image metadataAggregateImage) selectedAggregateField(id string, winner met
 // collection (checkAggregateRef).
 func (s *SQLiteStore) checkAggregatePublication(ctx context.Context, before, after metadataAggregateImage, ref RecordKey,
 	previous bool, payload json.RawMessage, eventType string, realtime bool, typed *metadataAggregatePublication, report func(string)) {
+	// A request cancelled between the two readings is no difference.
+	ctx = context.WithoutCancel(ctx)
 	bytesOf := func(resolve func(bool) (metadataAggregateNode, error)) any {
 		publication, err := s.prepareMetadataAggregateResolvedOutputs(ctx, resolve, ref.ID, previous, payload, eventType, realtime)
 		if err != nil {
