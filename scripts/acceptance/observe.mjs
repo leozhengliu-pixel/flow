@@ -388,3 +388,50 @@ export function steps(context, page, monitor, output, scenario, onJourney, touch
 export async function writeJSON(path, value) {
   await writeFile(path, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 })
 }
+
+// A profile may exercise the same action more than once. Compare its slowest sample.
+function feedback(scenario) {
+  const { error, requestProblems, consoleErrors, writeP95Ms, workload, journeys } = scenario
+  let failed = Boolean(error !== undefined || requestProblems?.length || consoleErrors?.length || writeP95Ms >= writeBudgetMs ||
+    (scenario.name !== 'groups' && (!workload || workload.admissionError || workload.failures.length)))
+  const times = new Map()
+  for (const journey of journeys) {
+    if (journey.error !== undefined || journey.traceError !== undefined || journey.errors.length) failed = true
+    for (const { name, navigation, feedbackMs, problems, error, write, completionMs } of journey.actions) {
+      const measured = !navigation && Number.isFinite(feedbackMs)
+      const miss = measured && feedbackMs >= feedbackBudgetMs
+      if (error !== undefined || (!navigation && !measured) || (write && completionMs >= writeBudgetMs) ||
+          problems.some(problem => !miss || problem !== feedbackBudgetProblem)) failed = true
+      if (!measured) continue
+      const key = journey.name + ' / ' + name
+      times.set(key, Math.max(times.get(key) ?? 0, feedbackMs))
+    }
+  }
+  return { failed, times }
+}
+
+export function browserResult(first, second) {
+  const repeat = new Set(), comparisons = [], failures = []
+  const repeated = second?.scenarios.map(row => row.name) ?? []
+  const show = ms => ms === undefined ? 'missing' : ms + ' ms'
+  for (const scenario of first.scenarios) {
+    const { name } = scenario
+    const before = feedback(scenario)
+    const retry = second?.scenarios.find(row => row.name === name)
+    const after = retry && feedback(retry)
+    let failed = before.failed || after?.failed
+    for (const key of new Set([...before.times.keys(), ...(after?.times.keys() ?? [])])) {
+      const a = before.times.get(key), b = after?.times.get(key)
+      if (!(a >= feedbackBudgetMs || b >= feedbackBudgetMs)) continue
+      if (!second) repeat.add(name)
+      else {
+        comparisons.push(`${name} ${key} ${show(a)}, repeated ${show(b)}`)
+        if (a >= feedbackBudgetMs && (b === undefined || b >= feedbackBudgetMs)) failed = true
+      }
+    }
+    if (failed) failures.push(name)
+  }
+  const failed = Boolean(failures.length || first.infrastructure.length || second?.infrastructure.length ||
+    first.scenarios.length !== first.expectedScenarios || (second && repeated.length !== second.expectedScenarios))
+  return { failed, failures, repeat: failed ? [] : [...repeat], repeated, comparisons }
+}
