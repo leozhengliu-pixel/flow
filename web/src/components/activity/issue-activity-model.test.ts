@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ActivityEvent } from '@/types/flow'
 import { makeBootstrap, viewer } from '@/test/fixtures'
 import { loadChineseDictionary, translateToChinese } from '@/i18n/translate'
@@ -12,6 +12,10 @@ const project = context.projects[0], label = context.labels[0], target = context
 const text = (metadata: Record<string, string>, type?: string) => describeIssueActivity(event(metadata, type), context)
 
 describe('record sentence templates', () => {
+  // Dates of the current year leave out the year.
+  beforeEach(() => { vi.useFakeTimers({ now: new Date('2026-11-20T12:00:00Z'), toFake: ['Date'] }) })
+  afterEach(() => { vi.useRealTimers() })
+
   it.each([
     [{ state: 'Done', stateBefore: 'Todo' }, 'moved from Todo to Done'],
     [{ state: 'Done' }, 'moved to Done'],
