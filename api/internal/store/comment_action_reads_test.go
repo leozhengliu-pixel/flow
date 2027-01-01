@@ -102,7 +102,9 @@ func checkCommentActionReads(t *testing.T, appending bool) {
 		return sample
 	}
 	small, large := measure(50), measure(2000)
-	if small.sql().rows != large.sql().rows || small.statements != large.statements || (!appending && large.spool > small.spool) {
+	// Stored times drop trailing zeros, so equal records differ by a few bytes.
+	const timeDigits = 128
+	if small.sql().rows != large.sql().rows || small.statements != large.statements || (!appending && large.spool > small.spool+timeDigits) {
 		t.Errorf("%s reads changed from 50 to 2000 issues: SQL rows %d to %d, statements %d to %d, metadata bytes %d to %d",
 			phase, small.sql().rows, large.sql().rows, small.statements, large.statements, small.spool, large.spool)
 	}
