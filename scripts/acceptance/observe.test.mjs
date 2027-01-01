@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { armVisibleFeedback, requestFailures, steps, watch, watchRefresh } from './observe.mjs'
+import { runJourneys } from './journeys.mjs'
+import { armVisibleFeedback, requestFailures, socketRecovered, steps, watch, watchRefresh } from './observe.mjs'
 
 test('context closure bounds worker requests without a terminal event', t => {
   const origin = 'http://127.0.0.1:8080'
@@ -111,6 +112,43 @@ test('keyboard feedback waits for the requested key and destination', async () =
   assert.equal(await observation.result, 180)
 })
 
+test('project pin menus time the opening input and the requested team row', async () => {
+  const page = {
+    on() {}, locator() { return this }, getByRole() { return this }, getByLabel() { return this },
+    filter() { return this }, first() { return this }, nth() { return this }, async fill() {},
+  }
+  const options = new Map()
+  const stop = new Error('reached pin')
+  const meter = {
+    run: (name, body) => name === 'project-resource-link' && body(),
+    step(name, step) {
+      options.set(name, step.frameFeedback)
+      if (name === 'Save the project link') return { id: 'link' }
+      if (name === 'Pin project link to the team') throw stop
+    },
+  }
+  const seed = { teams: [{ id: 'team' }], teamNames: ['Harbor Team 01'] }
+  await assert.rejects(runJourneys({ page, seed, meter, prefix: 'test' }), stop)
+  for (const [action, input, key, other, wanted] of [
+    ['Open the project link menu', 'pointerdown', undefined, 'Edit', 'Pin to team'],
+    ['Open Pin to team submenu', 'keydown', 'ArrowRight', 'Harbor Team 02', 'Harbor Team 01'],
+    ['Pin project link to the team', 'click', undefined, 'Harbor Team 02', 'Harbor Team 01'],
+  ]) {
+    const feedback = options.get(action)
+    assert.ok(feedback, action)
+    const browser = frameFixture()
+    const observation = browser.arm(feedback)
+    browser.paint(350)
+    browser.send(input, key)
+    browser.show(feedback.selector, other)
+    browser.paint(380)
+    browser.show(feedback.selector, wanted)
+    browser.paint(430)
+    observation.stop()
+    assert.equal(await observation.result, 80, action)
+  }
+})
+
 test('search feedback measures the exact result from Enter', async () => {
   const browser = frameFixture()
   const result = '.workspace-search-results strong'
@@ -166,24 +204,22 @@ for (const input of ['contextmenu', 'pointerdown', 'pointerover']) {
   })
 }
 
-for (const { samples, failed, error } of [
-  { samples: [299], failed: false },
-  { samples: [300, 299], failed: false },
-  { samples: [306, 300], failed: true },
-  { samples: [null], failed: true },
-  { samples: [306], failed: true, error: 'required UI disappeared' },
+for (const { sample, failed, error } of [
+  { sample: 299, failed: false },
+  { sample: 300, failed: true },
+  { sample: null, failed: true },
+  { sample: 306, failed: true, error: 'required UI disappeared' },
 ]) {
-  test(`feedback retry with samples ${JSON.stringify(samples)}${error ? ' and an action error' : ''}`, async t => {
+  test(`feedback sample ${sample} ms${error ? ' and an action error' : ''}`, async t => {
     const output = await mkdtemp(join(tmpdir(), 'flow-feedback-'))
     t.after(() => rm(output, { recursive: true, force: true }))
-    let hovered = 0, restored = 0
+    let hovered = 0
     const trigger = {
       async waitFor() {},
       async hover() { hovered++ },
       async evaluateHandle(_arm, options) {
         assert.equal(options.input, 'pointerover')
-        assert.ok(hovered < samples.length)
-        const state = { clickAt: Date.now(), result: samples[hovered], stop() {} }
+        const state = { clickAt: Date.now(), result: sample, stop() {} }
         return { async evaluate(read, argument) { return read(state, argument) }, async dispose() {} }
       },
     }
@@ -193,19 +229,75 @@ for (const { samples, failed, error } of [
       hover: trigger,
       frameFeedback: { selector: '#menu-item', input: 'pointerover' },
       async done() { if (error) throw new Error(error) },
-      async restoreForFeedbackRetry() { assert.equal(hovered, 1); restored++ },
     }), { trace: false })
 
-    assert.equal(hovered, samples.length)
-    assert.equal(restored, samples.length - 1)
+    assert.equal(hovered, 1)
     assert.equal(record.actions.length, 1)
     const [entry] = record.actions
-    assert.equal(entry.feedbackMs, samples[0])
-    assert.equal(entry.feedbackRetry?.feedbackMs, samples[1])
+    assert.equal(entry.feedbackMs, sample)
     assert.equal(entry.problems.includes('feedback budget: <300 ms'), failed)
     assert.equal(record.error, error)
   })
 }
+
+test('budget failures name the action and distinguish feedback, writes and duplicate creates', async t => {
+  const output = await mkdtemp(join(tmpdir(), 'flow-budget-'))
+  t.after(() => rm(output, { recursive: true, force: true }))
+  const log = t.mock.method(console, 'log', () => {})
+  let now = 1000
+  t.mock.method(Date, 'now', () => now)
+  const write = { method: 'POST', path: '/resources', status: 201, unique: true }
+  const requests = []
+  const page = {
+    url: () => 'http://localhost', async screenshot() {},
+    async waitForResponse() { return { status: () => 201, json: async () => ({}) } },
+  }
+  const meter = steps({}, page, { requests, errors: [] }, output, 'desktop-en')
+  await meter.run('project-resource-link', async () => {
+    await meter.step('Open submenu', { act: async () => { now += 300 } })
+    await meter.step('Save link', { write, act: async () => {
+      requests.push({ ...write, at: now }, { ...write, at: now })
+      now += 2000
+    } })
+    await meter.step('Fast action', { act: async () => { now += 299 } })
+  }, { trace: false })
+  const line = log.mock.calls[0].arguments[0]
+  assert.match(line, /desktop-en project-resource-link: budget failure/)
+  assert.match(line, /Open submenu.*feedback 300 ms.*<300 ms/)
+  assert.match(line, /Save link.*write 2000 ms.*<2000 ms/)
+  assert.match(line, /2 successful creates.*1/)
+  assert.doesNotMatch(line, /Fast action/)
+})
+
+test('a refused socket is expected only after the same tab connects again', () => {
+  const context = new EventEmitter()
+  const monitor = watch(context, 'http://127.0.0.1:8080')
+  const pages = [new EventEmitter(), new EventEmitter()]
+  for (const page of pages) context.emit('page', page)
+  const url = 'ws://127.0.0.1:8080/api/realtime/socket?workspace=w'
+  function connect(page, live) {
+    const socket = new EventEmitter()
+    socket.url = () => url
+    page.emit('websocket', socket)
+    if (live) socket.emit('framereceived', { payload: '{}' })
+  }
+  function refuse(status) {
+    pages[0].emit('console', { type: () => 'error', location: () => ({ url: '' }),
+      text: () => `WebSocket connection to '${url}' failed: Error during WebSocket handshake: Unexpected response code: ${status}` })
+    return monitor.errors.at(-1)
+  }
+  connect(pages[0], false)
+  const refused = refuse(503)
+  assert.equal(monitor.errors.length, 1)
+  connect(pages[1], true)
+  connect(pages[0], false)
+  assert.equal(socketRecovered(refused, monitor.sockets), false)
+  connect(pages[0], true)
+  assert.equal(socketRecovered(refused, monitor.sockets), true)
+  const denied = refuse(403)
+  connect(pages[0], true)
+  assert.equal(socketRecovered(denied, monitor.sockets), false)
+})
 
 test('only the injected batch conflict is expected, including its resource error', () => {
   const origin = 'http://127.0.0.1:8080'
@@ -247,6 +339,7 @@ test('refresh counts top-level documents from startup and rejects a reload in ei
       const frame = { page: () => page }
       page.mainFrame = () => frame
       globals.location.pathname = index ? '/issue' : '/team'
+      globals.innerWidth = index ? 760 : 1440
       globals.performance = { getEntriesByType: () => [{ type }] }
       globals.recordRefreshDocument = data => binding({ page, frame }, data)
       context.emit('request', {
@@ -260,6 +353,7 @@ test('refresh counts top-level documents from startup and rejects a reload in ei
     navigate(1, 'navigate')
     context.emit('page', pages[1])
     monitor.checkDocuments()
+    assert.deepEqual(report.documents.map(doc => doc.width), [1440, 760])
     // A worker fetch and a frame navigation create no new top-level document.
     context.emit('request', {
       url: () => origin + '/issue', method: () => 'GET', resourceType: () => 'fetch',
@@ -280,6 +374,46 @@ test('refresh counts top-level documents from startup and rejects a reload in ei
   }
 })
 
+test('refresh names an unannounced tab separately from its worker and resolves late page events', async () => {
+  const origin = 'http://127.0.0.1:8080'
+  const context = new EventEmitter()
+  context.exposeBinding = context.addInitScript = () => {}
+  const step = 'Similar issues'
+  const monitor = await watchRefresh(context, origin, { edits: [{ step }] })
+  context.emit('page', new EventEmitter())
+  const issue = new EventEmitter()
+  const frame = { page: () => issue }
+  issue.mainFrame = () => frame
+  let ready = false
+  function get(path, type, worker = false) {
+    const request = {
+      url: () => origin + path, method: () => 'GET', resourceType: () => type,
+      frame() { if (!ready || worker) throw new Error('Frame unavailable'); return frame },
+      serviceWorker: () => worker ? {} : null, isNavigationRequest: () => type === 'document', redirectedFrom: () => null,
+    }
+    context.emit('request', request)
+    context.emit('response', { request: () => request, status: () => 200, headers: () => ({}) })
+    context.emit('requestfinished', request)
+  }
+  get('/issue/HB01-22', 'document')
+  get('/issue/HB01-22', 'fetch', true)
+  get('/api/issue-records/lr-issue-000063/similar', 'fetch')
+  assert.deepEqual(monitor.describeStep(step), {
+    tabs: ['unannounced tab /issue/HB01-22'],
+    reads: [
+      'unannounced tab /issue/HB01-22 200',
+      'worker /issue/HB01-22 200',
+      'unannounced tab /api/issue-records/lr-issue-000063/similar 200',
+    ],
+  })
+  ready = true
+  context.emit('page', issue)
+  const later = monitor.describeStep(step)
+  assert.deepEqual(later.tabs, [])
+  assert.equal(later.reads[0], '2 /issue/HB01-22 200')
+  assert.equal(later.reads[1], 'worker /issue/HB01-22 200')
+})
+
 test('refresh keeps the step, refusal and each later records request', async () => {
   const origin = 'http://127.0.0.1:8080'
   const context = new EventEmitter()
@@ -289,7 +423,7 @@ test('refresh keeps the step, refusal and each later records request', async () 
   for (const status of [503, 200]) {
     const request = {
       url: () => origin + '/api/sync/records?surface=local-store&cursor=next', method: () => 'GET',
-      frame: () => null, resourceType: () => 'fetch',
+      frame: () => null, resourceType: () => 'fetch', serviceWorker: () => null,
     }
     context.emit('request', request)
     context.emit('response', { request: () => request, status: () => status, headers: () => ({ 'retry-after': '1' }) })
@@ -301,4 +435,32 @@ test('refresh keeps the step, refusal and each later records request', async () 
   assert.equal(first.surface, 'local-store')
   assert.equal(first.cursor, true)
   assert.equal(first.retryAfter, '1')
+})
+
+test('the refresh trace distinguishes an aborted issue read from a different similar response', async () => {
+  const origin = 'http://127.0.0.1:8080'
+  const context = new EventEmitter()
+  context.exposeBinding = context.addInitScript = () => {}
+  const report = { edits: [{ step: 'Similar issues' }] }
+  await watchRefresh(context, origin, report)
+  const get = path => {
+    const request = {
+      url: () => origin + path, method: () => 'GET', resourceType: () => 'fetch',
+      frame: () => null, serviceWorker: () => null, failure: () => ({ errorText: 'net::ERR_ABORTED' }),
+    }
+    context.emit('request', request)
+    return request
+  }
+  const manifest = get('/api/sync/manifest')
+  context.emit('response', { request: () => manifest, status: () => 200, headers: () => ({}) })
+  context.emit('requestfailed', get('/api/issue-records/HB01-22'))
+  const other = get('/api/issue-records/lr-issue-000060/similar?limit=5')
+  context.emit('response', { request: () => other, status: () => 200, headers: () => ({}) })
+  get('/api/issue-records/lr-issue-000063/similar?limit=5')
+  assert.deepEqual(report.trace.map(item => [item.step, item.path, item.status, item.error]), [
+    ['Similar issues', '/api/sync/manifest', 200, undefined],
+    ['Similar issues', '/api/issue-records/HB01-22', undefined, 'net::ERR_ABORTED'],
+    ['Similar issues', '/api/issue-records/lr-issue-000060/similar', 200, undefined],
+    ['Similar issues', '/api/issue-records/lr-issue-000063/similar', undefined, undefined],
+  ])
 })

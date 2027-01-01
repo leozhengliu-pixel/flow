@@ -231,6 +231,12 @@ if (mode === 'seed') {
   }
   const accessByID = new Map(requests.filter(row => row.requestId).map(row => [row.requestId, row]))
   const browser = browserText ? JSON.parse(browserText) : null
+  const browserSummary = browser?.expectedScenarios !== undefined
+    ? JSON.parse(await readFile(join(output, 'browser-summary.json'), 'utf8').catch(() => 'null')) : undefined
+  if (browserSummary?.repeated.length) {
+    const repeated = JSON.parse(await readFile(join(output, 'repeat/browser.json'), 'utf8'))
+    for (const scenario of repeated.scenarios) browser.scenarios.push({ ...scenario, name: scenario.name + '-repeat' })
+  }
   const bodyAck = records.filter(row => row.kind === 'document-body-ack' && row.count > 0)
     .reduce((latest, row) => !latest || latest.at <= row.at ? row : latest, null)
   const authorization = browser?.authorization?.map(sample => {
@@ -306,7 +312,7 @@ if (mode === 'seed') {
       [scope, bootstrapImageBuilds.filter(row => row.fields['flow.bootstrap.image.scope'] === scope).length])),
     fullWorkspaceDecodeCount: fullWorkspaceDecodes.length,
     fullWorkspaceDecodes: fullWorkspaceDecodes.slice(0, 20).map(stage),
-    journeyWrites,
+    browserSummary, journeyWrites,
     authorization,
     triageJobs,
     stageEvents: records.filter(row => row.kind === 'log' && row.name === 'flow.request.slow').slice(-30),
@@ -316,7 +322,7 @@ if (mode === 'seed') {
       'A request with no image stage has unknown decode volume.',
     ],
   })
-  if (mode === 'summarize' && (badHTTP.length || slow.length || fullWorkspaceDecodes.length || telemetryGaps.length ||
+  if (mode === 'summarize' && (browserSummary?.failed || badHTTP.length || slow.length || fullWorkspaceDecodes.length || telemetryGaps.length ||
     authorization?.some(sample => sample.authorizationMs === null))) process.exitCode = 1
 } else {
   throw new Error('unknown evidence mode')

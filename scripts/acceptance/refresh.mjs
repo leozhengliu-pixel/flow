@@ -4,13 +4,12 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { api, ownerToken } from './load.mjs'
 import { checkSimilarIssues, issueRows, poll } from './journeys.mjs'
-import { p95, timeout, visible, watchRefresh, writeJSON } from './observe.mjs'
-import { withPair } from './refresh-pair.mjs'
+import { p95, socketRecovered, visible, writeJSON } from './observe.mjs'
+import { openRefreshIssue, openRefreshList, quietNetwork, withPair } from './refresh-pair.mjs'
 
 const { chromium } = createRequire(new URL('../../web/package.json', import.meta.url))('playwright')
 const seed = JSON.parse(await readFile(join(process.env.ACCEPTANCE_SEED_DIR, 'seed.json'), 'utf8'))
 const base = process.env.ACCEPTANCE_URL
-const desktop = { width: 1440, height: 900 }
 const report = { visibleLimitMs: 8000, edits: [], problems: [] }
 const releaseRows = '.flow-release-issues [data-issue-row-id]'
 const projectLink = '.sidebar-favorite-link[href*="/project/"]'
@@ -74,12 +73,9 @@ async function walk(writer, arm) {
   const session = await ownerToken()
   const request = api(session, seed.workspace, 'refresh')
   await (await request('PATCH', '/api/account/settings', { language: 'en-US' })).json()
+  await quietNetwork()
   const browser = await chromium.launch({ headless: true })
-  const context = await browser.newContext({ baseURL: base, viewport: desktop, locale: 'en-US' })
-  context.setDefaultTimeout(timeout)
-  await context.addCookies([{ name: 'flow_clone_session', value: session, url: base, httpOnly: true }])
-  const monitor = await watchRefresh(context, base, report)
-  const list = await context.newPage()
+  const { context, list, monitor, desktop } = await openRefreshList(browser, base, session, report)
   let page = list
   const go = async key => {
     await page.keyboard.press('g')
@@ -91,7 +87,7 @@ async function walk(writer, arm) {
     await screen.evaluate((state, rows) => state.track(rows), selector)
   }
 
-  // A new edit starts each leg. Click only once B is building its copy.
+  // A new edit starts each leg. Navigate only once B is building its copy.
   // The actual page requests, including retries, are observed by watch().
   async function during(step, act, currentProject) {
     const name = 'Inspection ' + (report.edits.length + 1)
@@ -110,6 +106,7 @@ async function walk(writer, arm) {
       const path = new URL(response.url()).pathname
       edit.reads.push({ path, status: response.status(), at: response.request().timing().startTime })
       if (!response.ok()) report.problems.push(step + ' ' + path + ' GET ' + response.status())
+      return response
     }
     await act(read)
     await poll(() => edit.hold.end, 6000)
@@ -126,6 +123,10 @@ async function walk(writer, arm) {
     }
     edit.visibleMs = Date.now() - edit.sent
     assert.ok(edit.visibleMs <= report.visibleLimitMs, step + ' project name arrived late')
+    // An editor refused during the installation reconnects while its page stays
+    // open. Leaving earlier would abandon the retry. The final check reports it.
+    await poll(() => monitor.errors.every(error => !error.message.startsWith('WebSocket connection to ') ||
+      socketRecovered(error, monitor.sockets)), 15000).catch(() => {})
   }
 
   try {
@@ -142,8 +143,7 @@ async function walk(writer, arm) {
       report.scrollBefore = await listScreen.evaluate(state => state.scrollList())
       assert.equal(report.scrollBefore, 300, 'release scroll')
     })
-    // Keep the original list open, as when opening an issue in another tab.
-    // HB01-22 is already on screen, so the click cannot move the list.
+    // Read the link from the visible row without moving the scrolled list.
     const target = list.locator(releaseRows + '[data-issue-row-id="lr-issue-000063"] [data-row-title]')
     assert.equal(await target.innerText(), 'Inspect harbor signal relay R05-B')
     assert.ok(await target.evaluate(node => {
@@ -151,18 +151,12 @@ async function walk(writer, arm) {
       return top > innerHeight / 3 && bottom < innerHeight * 2 / 3
     }), 'HB01-22 outside the scrolled viewport')
     await during('Similar issues', async read => {
-      await read(url => url.pathname === '/api/issue-records/lr-issue-000063/similar', async () => {
-        const [issue] = await Promise.all([
-          context.waitForEvent('page'),
-          target.click({ modifiers: ['Control'] }),
-        ])
-        page = issue
-        await page.bringToFront()
-        // The issue detail pane shows Similar issues in compact layout.
-        await page.setViewportSize({ width: 760, height: 900 })
-        await page.waitForLoadState('domcontentloaded')
+      const response = await read(url => url.pathname === '/api/issue-records/lr-issue-000063/similar', async () => {
+        page = await openRefreshIssue(list, target, seed.workspace)
+        assert.equal(await page.evaluate(() => window.innerWidth), 760, 'compact issue viewport')
         screen = await page.evaluateHandle(observeScreen)
       })
+      assert.ok(response.request().frame().page() === page, 'similar issues read in the issue tab')
       await track('.similar-issue-open')
       await page.locator('.similar-issue-open').first().scrollIntoViewIfNeeded()
       checkSimilarIssues(await page.locator('.similar-issue-open').allInnerTexts())
@@ -208,15 +202,30 @@ async function walk(writer, arm) {
     report.scrollAfter = await listScreen.evaluate(state => state.scrollTop())
     assert.equal(report.scrollAfter, report.scrollBefore, 'release scroll after return')
     monitor.checkDocuments()
+  } catch (error) {
+    const step = report.edits.at(-1)?.step ?? 'startup'
+    if (step === 'Similar issues' && page !== list) {
+      report.issueTab = await page.evaluate(() => ({
+        path: location.pathname, width: window.innerWidth,
+        preview: Boolean(document.querySelector('.issue-loading-preview')),
+        detail: Boolean(document.querySelector('.issue-view:not(.issue-loading-preview)')),
+        compactProperties: Boolean(document.querySelector('.issue-property-fields .issue-mobile-properties')),
+        matches: document.querySelectorAll('.similar-issue-open').length,
+      })).catch(() => null)
+    }
+    console.error(`${step} failed`, { ...monitor.describeStep(step), issueTab: report.issueTab })
+    throw error
   } finally {
     for (const handle of new Set([listScreen, screen])) {
       if (handle) report.problems.push(...await handle.evaluate(state => [...state.problems]).catch(() => ['document replaced']))
     }
     await browser.close()
     report.get = summarize(monitor.requests)
-    report.consoleErrors = monitor.errors.length
-    report.errorSources = monitor.errors.map(({ at, tab, path, message }) => ({
-      at, tab, path, network: message.match(/net::ERR_[A-Z_]+/)?.[0],
+    const errors = monitor.errors.filter(error => !socketRecovered(error, monitor.sockets))
+    report.socketRefusals = monitor.errors.length - errors.length
+    report.consoleErrors = errors.length
+    report.errorSources = errors.map(({ at, tab, path, message }) => ({
+      at, tab, path, network: message.match(/net::ERR_[A-Z_]+/)?.[0], message: message.slice(-200),
     }))
     report.assetFailures = monitor.requests.filter(item => item.path.startsWith('/assets/') && (item.error || item.status >= 400))
     for (const item of monitor.requests) {
@@ -230,6 +239,11 @@ try {
   assert.ok(report.reloadMs.some(ms => ms > 3000), 'no completed shared reload longer than 3s')
   assert.deepEqual(report.problems, [])
   assert.equal(report.consoleErrors, 0, 'browser errors')
+} catch (error) {
+  // The artifact expires. Keep what tells a page reload or a lost file from a fault of this script in the log.
+  const { problems, errorSources, assetFailures, documents } = report
+  console.error('refresh evidence', JSON.stringify({ problems, errorSources, assetFailures, documents }, null, 1))
+  throw error
 } finally {
   await writeJSON(join(process.env.ACCEPTANCE_ARTIFACTS, 'refresh.json'), report)
 }

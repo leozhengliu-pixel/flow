@@ -62,7 +62,7 @@ function bodyText(editor) {
 
 function tokenCoverage(text, tokens) {
   const counts = new Map()
-  for (const [token] of (text ?? '').matchAll(/\bdelta-\d+-[0-9a-f]+-end\b/g)) counts.set(token, (counts.get(token) ?? 0) + 1)
+  for (const [token] of (text ?? '').matchAll(/\bdelta-\d+-[0-9a-z-]+-end\b/g)) counts.set(token, (counts.get(token) ?? 0) + 1)
   const missing = tokens.filter(token => !counts.has(token))
   const duplicates = tokens.filter(token => counts.get(token) > 1)
   return { missing: missing.length, duplicates: duplicates.length, missingExamples: missing.slice(0, 10), duplicateExamples: duplicates.slice(0, 10) }
@@ -72,7 +72,7 @@ const complete = coverage => coverage.missing === 0 && coverage.duplicates === 0
 
 // The same seeded edit stream runs on either database. Reload at staggered
 // intervals to cover reconnect with pending input while the passive load runs.
-export async function fuzzDocumentBody({ page, context, path, id, editor, read, poll, durationMs, firstObserver, apiWithOneEditor, resourceSamples, result }) {
+export async function fuzzDocumentBody({ page, context, path, id, editor, read, poll, durationMs, firstObserver, apiWithOneEditor, resourceSamples, result, runId }) {
   const other = await context.newPage()
   const secondObserver = observeDocumentBody(other)
   const editors = [{ tab: page, observer: firstObserver }, { tab: other, observer: secondObserver }]
@@ -96,7 +96,7 @@ export async function fuzzDocumentBody({ page, context, path, id, editor, read, 
       await tab.bringToFront()
       const writers = iteration % 6 === 0 ? editors : [editors[at]]
       await Promise.all(writers.map(async ({ tab, observer }) => {
-        const token = `delta-${iteration++}-${seed.toString(16)}-end`
+        const token = `delta-${iteration++}-${seed.toString(16)}${runId ? '-' + runId : ''}-end`
         const body = editor(tab)
         await body.press(process.platform === 'darwin' ? 'Meta+ArrowDown' : 'Control+End', { timeout })
         observer.typed()

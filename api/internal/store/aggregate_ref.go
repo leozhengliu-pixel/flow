@@ -626,6 +626,8 @@ func checkAggregateRef(ref RecordKey, values func() (any, any, any), report func
 }
 
 func checkLogicalAggregateRef(ctx context.Context, image metadataAggregateImage, ref RecordKey, found metadataAggregateNode, report func(string)) {
+	// A request cancelled between the two readings is no difference.
+	ctx = context.WithoutCancel(ctx)
 	value := func(node metadataAggregateNode, err error) any {
 		if err == nil {
 			var json any

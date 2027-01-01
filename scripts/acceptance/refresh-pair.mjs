@@ -3,10 +3,50 @@ import { execFile } from 'node:child_process'
 import { once } from 'node:events'
 import { writeFile } from 'node:fs/promises'
 import { connect, createServer } from 'node:net'
+import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import { Transform } from 'node:stream'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { poll } from './journeys.mjs'
+import { timeout, watchRefresh } from './observe.mjs'
+
+// Containers that start or stop change the interfaces of the host. Chromium
+// then aborts its downloads with ERR_NETWORK_CHANGED, so open it afterwards.
+export async function quietNetwork({ read = networkInterfaces, wait = sleep, quiet = 5, limit = 30 } = {}) {
+  let last, same = 0
+  for (let second = 0; second < limit && same < quiet; second++) {
+    const now = JSON.stringify(read())
+    same = now === last ? same + 1 : 0
+    last = now
+    await wait(1000)
+  }
+  if (same < quiet) throw new Error('host network interfaces kept changing')
+}
+
+export async function openRefreshList(browser, base, session, report) {
+  const desktop = { width: 1440, height: 900 }
+  // The issue tab starts compact. Only the release list starts at desktop width.
+  const context = await browser.newContext({ baseURL: base, viewport: { width: 760, height: 900 }, locale: 'en-US' })
+  context.setDefaultTimeout(timeout)
+  await context.addCookies([{ name: 'flow_clone_session', value: session, url: base, httpOnly: true }])
+  const monitor = await watchRefresh(context, base, report)
+  const list = await context.newPage()
+  await list.setViewportSize(desktop)
+  return { context, list, monitor, desktop }
+}
+
+export async function openRefreshIssue(list, target, workspace) {
+  const href = await target.evaluate(node => node.closest('a[href][data-issue-row-id]')?.href)
+  const expected = new URL(`/${workspace}/issue/HB01-22/inspect-harbor-signal-relay-r05-b`, list.url())
+  assert.equal(href, expected.href, 'release issue link')
+  // Initialize the tab before navigation so its first reads belong to a known page.
+  const issue = await list.context().newPage()
+  await issue.bringToFront()
+  await issue.goto(href, { waitUntil: 'domcontentloaded' })
+  assert.equal(issue.url(), href, 'opened release issue')
+  return issue
+}
 
 const exec = promisify(execFile)
 const docker = async (...args) => (await exec('docker', args)).stdout.trim()

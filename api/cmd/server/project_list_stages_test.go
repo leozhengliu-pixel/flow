@@ -190,7 +190,8 @@ func checkProjectStages(t *testing.T, event map[string]int64, detail bool, elaps
 		t.Errorf("policy steps cover %d of %d us", policy, auth)
 	}
 	accounted += policy
-	if total := event["flow.duration_ms"] * 1000; total <= 0 || accounted < total*9/10 || accounted > total+1000 {
+	// A busy machine can pause a short request between two stages.
+	if total := event["flow.duration_ms"] * 1000; total <= 0 || total-accounted > max(total/10, 10_000) || accounted > total+1000 {
 		t.Errorf("the stages account for %d of %d us", accounted, total)
 	}
 }

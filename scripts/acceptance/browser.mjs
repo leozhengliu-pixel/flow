@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -8,7 +8,7 @@ import { bodyTiming, fuzzDocumentBody, observeDocumentBody } from './document-bo
 import { api, memorySample, owner, ownerToken, startLoad } from './load.mjs'
 import { documentCanvasFeedback, editor, issueRows, poll, runJourneys } from './journeys.mjs'
 import { groupJourneys } from './groups.mjs'
-import { gone, p50, p95, requestFailures, steps, timeout, visible, watch, writeJSON } from './observe.mjs'
+import { browserResult, gone, p50, p95, requestFailures, steps, timeout, visible, watch, writeJSON } from './observe.mjs'
 
 const require = createRequire(new URL('../../web/package.json', import.meta.url))
 const { chromium } = require('playwright')
@@ -20,6 +20,7 @@ const seed = await loadJSON('seed.json')
 const tokens = await loadJSON('sessions.json')
 assert.ok(tokens.length, 'legacy seed did not supply load sessions')
 const token = await ownerToken()
+const loginWindowEnd = performance.now() + 15 * 60_000
 const probe = api(token, seed.workspace, 'probe')
 const authorizationOnly = process.env.ACCEPTANCE_PROFILE === 'authorization'
 const groupsOnly = process.env.ACCEPTANCE_PROFILE === 'groups'
@@ -42,6 +43,7 @@ const memory = (async () => {
       if (sample.totalMiB > 5120 || sample.freePercent !== null && (sample.freePercent < 25 || sample.load1 >= 20)) {
         status.infrastructure.push(`host guard at ${sample.totalMiB.toFixed(1)} MiB, free ${sample.freePercent ?? 'unknown'}%, load ${sample.load1.toFixed(2)}`)
         stopping = true
+        memoryController.abort()
         await browser.close()
       }
     } catch (error) { status.infrastructure.push(`memory sampling failed (${error.code ?? error.name})`) }
@@ -63,7 +65,7 @@ const profiles = [
   { name: 'phone-zh-fast3g', width: 390, height: 844, locale: 'zh-CN', mobile: true, fast3g: true },
 ]
 
-async function documentSaveRun(profile) {
+async function documentSaveRun(profile, status, output, runId) {
   const record = { ...profile, journeys: [], workload: null }
   status.scenarios.push(record)
   const context = await newContext(profile)
@@ -106,7 +108,7 @@ async function documentSaveRun(profile) {
     await visible(editorBody)()
     await poll(() => body.joins.has(id))
     usesDeltas = body.joins.get(id)
-    load = startLoad(seed, tokens, token, small, 'document-save')
+    load = startLoad(seed, tokens, token, small, `document-save-${runId}`)
     record.workload = load.results
     await poll(() => load.results.connected === load.results.streams, 20_000).catch(error => {
       record.workload.admissionError = error.message
@@ -181,7 +183,7 @@ async function documentSaveRun(profile) {
       await visible(editorBody)()
       const result = record.documentBody.fuzz = {}
       await fuzzDocumentBody({ page, context, path, id, editor, read, poll, durationMs: fuzzDurationMs, firstObserver: body,
-        apiWithOneEditor, resourceSamples: status.memory, result })
+        apiWithOneEditor, resourceSamples: status.memory, result, runId })
     }, { trace: false })
     if (usesDeltas) assert.equal(saveFields.size, 0, 'body edits used PATCH')
     await meter.run('document-title', async () => {
@@ -199,12 +201,18 @@ async function documentSaveRun(profile) {
   } catch (error) {
     record.error = String(error.message).split('\n')[0]
   } finally {
-    await Promise.allSettled([load?.stop(), context.close()])
+    await finishProfile(load?.stop(), context.close())
+    record.consoleErrors = monitor.errors
+    record.requestProblems = monitor.requests.map(item => ({ ...item, problems: requestFailures(item) })).filter(item => item.problems.length)
     const writes = record.journeys.flatMap(journey => journey.actions.filter(action => action.write))
     record.writeP95Ms = p95(writes.map(action => action.completionMs).filter(Number.isFinite))
     record.saveRequest = { method: write.method, path: '/api/documents/{id}', bodyFields: [...saveFields].sort(), titleFields: [...titleFields].sort() }
     record.collaboration = { socketPaths: [...socketPaths].sort(), binaryFramesSent }
   }
+}
+
+async function finishProfile(...tasks) {
+  if ((await Promise.allSettled(tasks)).some(task => task.status === 'rejected')) status.infrastructure.push('profile cleanup failed')
 }
 
 async function newContext({ width, height, locale, mobile }) {
@@ -365,7 +373,7 @@ async function cacheState(page) {
   }, { workspace: seed.workspace, workspaceId: seed.workspaceId, teamID: seed.teams[0].id, viewerId: seed.ownerId })
 }
 
-async function profileRun(profile) {
+async function profileRun(profile, status, output, runId, primeWithSession) {
   const record = { ...profile, journeys: [], warm: {}, workload: null }
   status.scenarios.push(record)
   const settings = await (await probe('PATCH', '/api/account/settings', { language: profile.locale })).json()
@@ -384,7 +392,8 @@ async function profileRun(profile) {
   try {
     await warm.tracing.start({ screenshots: false, snapshots: true, sources: false })
     await primeMeter.run('prime-browser-cache', async () => {
-      await signIn(priming, primeMeter, warmMonitor, false).catch(async error => {
+      if (primeWithSession) await warm.addCookies([{ name: 'flow_clone_session', value: token, url: origin.href, httpOnly: true }])
+      else await signIn(priming, primeMeter, warmMonitor, false).catch(async error => {
         if (!(await warm.cookies()).some(cookie => cookie.name === 'flow_clone_session')) throw error
       })
       // The Issues route can populate IndexedDB before Documents measures the
@@ -506,7 +515,7 @@ async function profileRun(profile) {
   } catch (error) {
     record.error = String(error.message).split('\n')[0]
   } finally {
-    await Promise.allSettled([load?.stop(), cold?.close(), warm.close()])
+    await finishProfile(load?.stop(), cold?.close(), warm.close())
     const writes = record.journeys.flatMap(journey => journey.actions.filter(action => action.write))
     record.writeP95Ms = p95(writes.map(action => action.completionMs).filter(Number.isFinite))
     record.writeFailures = writes.filter(action => action.completionMs === null).length
@@ -518,7 +527,8 @@ async function profileRun(profile) {
   }
 }
 
-async function groupsRun(profile) {
+const restoreGroups = []
+async function groupsRun(profile, status, output, runId) {
   const started = performance.now()
   const record = { ...profile, name: 'groups', journeys: [], consoleErrors: [], requestProblems: [] }
   status.scenarios.push(record)
@@ -528,6 +538,7 @@ async function groupsRun(profile) {
     return context
   }
   try {
+    for (const restore of restoreGroups.splice(0)) await restore()
     await (await probe('PATCH', '/api/account/settings', { language: profile.locale })).body?.cancel()
     for (const [name, journey] of Object.entries(groupJourneys)) {
       if (stopping) break
@@ -548,7 +559,7 @@ async function groupsRun(profile) {
       }
       try {
         await context.tracing.start({ screenshots: false, snapshots: true, sources: false })
-        await meter.run(name, () => journey({ page, seed, root, probe, withMember, injected, runId, step: meter.step }))
+        await meter.run(name, () => journey({ page, seed, root, probe, withMember, injected, runId, restoreGroups, step: meter.step }))
         await context.tracing.stop()
       } finally {
         await context.close()
@@ -571,26 +582,71 @@ async function groupsRun(profile) {
 }
 
 const selectedProfiles = authorizationOnly ? [] : documentSaveOnly || groupsOnly ? profiles.slice(0, 1) : profiles
+const run = groupsOnly ? groupsRun : documentSaveOnly ? documentSaveRun : profileRun
+const repeatDir = join(output, 'repeat')
+status.expectedScenarios = selectedProfiles.length
+let second
 try {
   if (authorizationOnly) await measureAuthorization()
   for (const profile of selectedProfiles) {
     if (stopping) break
-    if (groupsOnly) await groupsRun(profile)
-    else if (documentSaveOnly) await documentSaveRun(profile)
-    else await profileRun(profile)
+    await run(profile, status, output, runId)
     await writeJSON(join(output, 'browser.json'), status)
   }
+  const { repeat } = browserResult(status)
+  if (repeat.length) {
+    console.log('Repeating feedback profiles:', repeat.join(', '))
+    await mkdir(repeatDir)
+    second = { ...status, expectedScenarios: repeat.length, scenarios: [] }
+    // The probe and three pairs of sign-ins use seven of eight logins per 15 minutes.
+    // Reserve the eighth for cold sign-in if cache priming needs no new measurement.
+    const primeWithSession = repeat.length === 1 && !status.scenarios.some(row =>
+      row.journeys.some(j => j.name === 'prime-browser-cache' && j.actions.some(action => action.problems.length)))
+    if (!primeWithSession && performance.now() < loginWindowEnd) {
+      console.log('Waiting for the next sign-in window before repeating')
+      await sleep(Math.ceil(loginWindowEnd - performance.now()), undefined, { signal: memoryController.signal })
+    }
+    for (const profile of selectedProfiles) {
+      if (stopping || status.infrastructure.length) break
+      if (!repeat.includes(groupsOnly ? 'groups' : profile.name)) continue
+      await run(profile, second, repeatDir, `${runId}-repeat`, primeWithSession)
+      await writeJSON(join(repeatDir, 'browser.json'), second)
+    }
+  }
+} catch (error) {
+  status.infrastructure.push(String(error.message).split('\n')[0])
 } finally {
   stopping = true
   memoryController.abort()
   await browser.close()
   await memory
-  await writeJSON(join(output, 'browser.json'), status)
+  await writeJSON(join(second ? repeatDir : output, 'browser.json'), second ?? status)
 }
 
-if (status.infrastructure.length || status.scenarios.length !== selectedProfiles.length || status.scenarios.some(scenario =>
-  scenario.error || scenario.requestProblems?.length || scenario.consoleErrors?.length || scenario.writeP95Ms >= 2000 ||
-  (!groupsOnly && (!scenario.workload || scenario.workload.admissionError || scenario.workload.failures.length)) ||
-  scenario.journeys.some(journey => journey.error || journey.errors.length || journey.actions.some(action => action.problems.length)))) {
+// The artifact expires. Keep the slowest reactions in the log, so a miss of
+// the limit can be compared with other days.
+const scenarios = status.scenarios.concat(second?.scenarios.map(row => ({ ...row, repeat: true })) ?? [])
+for (const { name, journeys, repeat } of scenarios) {
+  const slowest = journeys.flatMap(journey => journey.actions.filter(action => !action.navigation && Number.isFinite(action.feedbackMs))
+    .map(action => ({ text: `${journey.name} / ${action.name} ${action.feedbackMs} ms`, ms: action.feedbackMs })))
+    .sort((a, b) => b.ms - a.ms).slice(0, 8)
+  console.log(`${name}${repeat ? '-repeat' : ''} slowest feedback: ${slowest.map(item => item.text).join(' | ')}`)
+}
+
+const summary = browserResult(status, second)
+for (const line of summary.comparisons) console.log(line)
+await writeJSON(join(output, 'browser-summary.json'), summary)
+if (summary.failed) {
+  const failed = scenarios.filter(scenario => summary.failures.includes(scenario.name))
   process.exitCode = 1
+  if (status.infrastructure.length) console.error('infrastructure', JSON.stringify(status.infrastructure.slice(0, 5)))
+  for (const { name, error, writeP95Ms, requestProblems = [], consoleErrors = [], workload, journeys } of failed) {
+    console.error(name + ' failed', JSON.stringify({
+      error, writeP95Ms, admissionError: workload?.admissionError, workloadFailures: workload?.failures?.slice(0, 5),
+      requests: requestProblems.slice(0, 10).map(({ method, path, status, ms, problems }) => ({ method, path, status, ms, problems })),
+      errors: consoleErrors.slice(0, 10).map(({ tab, path, message }) => ({ tab, path, message: message.slice(-200) })),
+      journeys: journeys.filter(journey => journey.error || journey.errors.length || journey.actions.some(action => action.problems.length))
+        .map(({ name, error, errors, actions }) => ({ name, error, errors: errors.slice(0, 5), actions: actions.filter(action => action.problems.length).map(({ name, problems }) => ({ name, problems })) })),
+    }, null, 1))
+  }
 }
