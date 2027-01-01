@@ -338,16 +338,7 @@ export function steps(context, page, monitor, output, scenario, onJourney, touch
   async function step(name, options) {
     const entry = newAction(name, options)
     actions.push(entry)
-    const response = await measure(entry, options)
-    if (options.restoreForFeedbackRetry && options.frameFeedback && !entry.write &&
-        entry.feedbackMs !== null && entry.feedbackMs >= feedbackBudgetMs &&
-        entry.problems.length === 1 && entry.problems[0] === feedbackBudgetProblem) {
-      await options.restoreForFeedbackRetry()
-      const retry = entry.feedbackRetry = newAction(name, options)
-      await measure(retry, options)
-      if (!retry.problems.length) entry.problems.pop()
-    }
-    return response
+    return measure(entry, options)
   }
 
   async function run(name, body, { trace = true } = {}) {

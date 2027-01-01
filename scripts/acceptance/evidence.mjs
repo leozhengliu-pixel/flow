@@ -232,7 +232,7 @@ if (mode === 'seed') {
   const accessByID = new Map(requests.filter(row => row.requestId).map(row => [row.requestId, row]))
   const browser = browserText ? JSON.parse(browserText) : null
   const browserSummary = browser?.expectedScenarios !== undefined
-    ? JSON.parse(await readFile(join(output, 'browser-summary.json'), 'utf8')) : undefined
+    ? JSON.parse(await readFile(join(output, 'browser-summary.json'), 'utf8').catch(() => 'null')) : undefined
   if (browserSummary?.repeated.length) {
     const repeated = JSON.parse(await readFile(join(output, 'repeat/browser.json'), 'utf8'))
     for (const scenario of repeated.scenarios) browser.scenarios.push({ ...scenario, name: scenario.name + '-repeat' })

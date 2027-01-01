@@ -204,24 +204,22 @@ for (const input of ['contextmenu', 'pointerdown', 'pointerover']) {
   })
 }
 
-for (const { samples, failed, error } of [
-  { samples: [299], failed: false },
-  { samples: [300, 299], failed: false },
-  { samples: [306, 300], failed: true },
-  { samples: [null], failed: true },
-  { samples: [306], failed: true, error: 'required UI disappeared' },
+for (const { sample, failed, error } of [
+  { sample: 299, failed: false },
+  { sample: 300, failed: true },
+  { sample: null, failed: true },
+  { sample: 306, failed: true, error: 'required UI disappeared' },
 ]) {
-  test(`feedback retry with samples ${JSON.stringify(samples)}${error ? ' and an action error' : ''}`, async t => {
+  test(`feedback sample ${sample} ms${error ? ' and an action error' : ''}`, async t => {
     const output = await mkdtemp(join(tmpdir(), 'flow-feedback-'))
     t.after(() => rm(output, { recursive: true, force: true }))
-    let hovered = 0, restored = 0
+    let hovered = 0
     const trigger = {
       async waitFor() {},
       async hover() { hovered++ },
       async evaluateHandle(_arm, options) {
         assert.equal(options.input, 'pointerover')
-        assert.ok(hovered < samples.length)
-        const state = { clickAt: Date.now(), result: samples[hovered], stop() {} }
+        const state = { clickAt: Date.now(), result: sample, stop() {} }
         return { async evaluate(read, argument) { return read(state, argument) }, async dispose() {} }
       },
     }
@@ -231,15 +229,12 @@ for (const { samples, failed, error } of [
       hover: trigger,
       frameFeedback: { selector: '#menu-item', input: 'pointerover' },
       async done() { if (error) throw new Error(error) },
-      async restoreForFeedbackRetry() { assert.equal(hovered, 1); restored++ },
     }), { trace: false })
 
-    assert.equal(hovered, samples.length)
-    assert.equal(restored, samples.length - 1)
+    assert.equal(hovered, 1)
     assert.equal(record.actions.length, 1)
     const [entry] = record.actions
-    assert.equal(entry.feedbackMs, samples[0])
-    assert.equal(entry.feedbackRetry?.feedbackMs, samples[1])
+    assert.equal(entry.feedbackMs, sample)
     assert.equal(entry.problems.includes('feedback budget: <300 ms'), failed)
     assert.equal(record.error, error)
   })
