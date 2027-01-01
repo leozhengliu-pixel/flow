@@ -105,7 +105,7 @@ async function bulkEdit(t) {
   await visible(page.getByText('Issue changed in another session', { exact: true }).first())()
   await checkSelection()
   assert.deepEqual(edits, [batch], 'failed edit must send just one batch')
-  await step('Retry the selected 30 as Done', {
+  const moved = await step('Retry the selected 30 as Done', {
     click: await chooseBulk(page, 30, 'status', 'Done'), write: post(batch, 200),
     feedback: gone(role(page, 'option', 'Done')), done: gone(page.locator('[data-my-issues-bulk-bar]')),
   })
@@ -118,6 +118,11 @@ async function bulkEdit(t) {
   await visible(row(120))()
   assert.deepEqual((await rows(page).locator('[data-row-title]').allTextContents()).slice(-30), expected, 'wrong issues moved to Done')
   assert.deepEqual(edits, [batch, batch], 'retry must send just one batch and no individual edits')
+  t.restoreGroups.push(async () => {
+    const { state } = await (await t.probe('GET', `/api/issue-records/${seed.issue.id}`)).json()
+    assert.equal(state.type, 'backlog')
+    await create(t.probe, batch, { issueIds: moved.map(issue => issue.id), update: { stateId: state.id } })
+  })
 }
 
 async function hiddenGroup(t) {
@@ -214,9 +219,11 @@ async function diary(t) {
   await replaceText(page, entry, '')
   const saved = page.waitForResponse(response => new URL(response.url()).pathname === '/api/documents' &&
     response.request().method() === 'POST' && response.ok(), { timeout })
-  await Promise.all([saved.catch(() => assert.fail('Diary did not save a replacement after clearing the entry')),
+  const [replacement] = await Promise.all([saved.catch(() => assert.fail('Diary did not save a replacement after clearing the entry')),
     duringWrite(page, 'DELETE', `/api/documents/${doc.id}`,
       () => role(page, 'heading', 'My diary').click(), () => replaceText(page, entry, next))])
+  const { id } = await replacement.json()
+  t.restoreGroups.push(async () => (await probe('DELETE', `/api/documents/${id}`)).body?.cancel())
   await page.reload({ waitUntil: 'commit' })
   await visible(entry.filter({ hasText: next }).first())()
   assert.deepEqual(await entry.allInnerTexts(), [next], 'Diary must show one replacement and no original after reload')
@@ -289,7 +296,9 @@ async function pulse(t) {
     return () => { cancelAnimationFrame(frame); read(); return { distance, scroll } }
   })
   const incoming = `Fresh bulletin ${runId}`
-  await create(probe, `/api/projects/${seed.project}/updates`, { body: incoming, health: 'onTrack' })
+  const path = `/api/projects/${seed.project}/updates`
+  const update = await create(probe, path, { body: incoming, health: 'onTrack' })
+  t.restoreGroups.push(async () => (await probe('DELETE', `${path}/${update.id}`)).body?.cancel())
   await visible(content.getByText('New update available', { exact: true }))()
   const { distance, scroll } = await movement.evaluate(finish => finish())
   await movement.dispose()
@@ -315,6 +324,7 @@ async function restore(t) {
     click: restore, feedback: gone(restore), done: gone(row), write: post(/^\/api\/trash\/[^/]+\/restore$/, 200),
   })
   await open(t, 'Reopen the restored issue', `${root}/issue/${item.identifier}`, issueTitle(page).filter({ hasText: title }))
+  t.restoreGroups.push(async () => (await probe('DELETE', `/api/issues/${item.id}`)).body?.cancel())
 }
 
 async function memberEdit(t) {

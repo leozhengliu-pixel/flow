@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -11,7 +11,7 @@ const route = '/api/issue-records/bootstrap'
 // summarize runs evidence.mjs over one bootstrap request whose trace carries
 // the given image build fields (and child stages), and returns its exit code
 // with the image build counts it reports.
-async function summarize(t, fields, stages = []) {
+async function summarize(t, fields, stages = [], browserSummary) {
   const dir = await mkdtemp(join(tmpdir(), 'flow-evidence-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const lines = rows => rows.map(row => JSON.stringify(row)).join('\n') + '\n'
@@ -26,9 +26,22 @@ async function summarize(t, fields, stages = []) {
     ...stages.map(name => ({ kind: 'span', root: false, name, id: 'trace-1', at: 1_005, end: 1_010, durationMs: 5, fields: {} })),
   ]))
   await writeFile(join(dir, 'server.log'), '')
+  if (browserSummary) {
+    const browser = ms => JSON.stringify({ expectedScenarios: 1, scenarios: [{ name: 'desktop-en', journeys: [
+      { name: 'create', actions: [{ write: true, feedbackMs: ms, writeRequests: [] }] },
+    ] }] })
+    await writeFile(join(dir, 'browser.json'), browser(320))
+    await writeFile(join(dir, 'browser-summary.json'), JSON.stringify(browserSummary))
+    await mkdir(join(dir, 'repeat'))
+    await writeFile(join(dir, 'repeat/browser.json'), browser(110))
+  }
   const run = spawnSync(process.execPath, [script, 'summarize', dir, dir], { encoding: 'utf8' })
   assert.equal(run.stderr, '')
   const evidence = JSON.parse(await readFile(join(dir, 'server-evidence.json'), 'utf8'))
+  if (browserSummary) {
+    assert.deepEqual(evidence.browserSummary, browserSummary)
+    assert.deepEqual(evidence.journeyWrites.map(row => [row.scenario, row.feedbackMs]), [['desktop-en', 320], ['desktop-en-repeat', 110]])
+  }
   return { status: run.status, fullWorkspaceDecodes: evidence.fullWorkspaceDecodeCount, bootstrapBuilds: evidence.bootstrapImageBuildCount }
 }
 
@@ -46,6 +59,12 @@ test('a stripped bootstrap image build is a bootstrap build', async t => {
     assert.deepEqual(await summarize(t, built('bootstrap_stripped', cause)), { status: 0, fullWorkspaceDecodes: 0, bootstrapBuilds: 1 })
   }
   assert.deepEqual(await summarize(t, built('bootstrap')), { status: 0, fullWorkspaceDecodes: 0, bootstrapBuilds: 1 })
+})
+
+test('evidence reports both attempts and uses the combined browser result', async t => {
+  for (const failed of [false, true]) {
+    assert.equal((await summarize(t, built('bootstrap'), [], { repeated: ['desktop-en'], failed })).status, Number(failed))
+  }
 })
 
 test('full workspace image builds still fail the summary', async t => {

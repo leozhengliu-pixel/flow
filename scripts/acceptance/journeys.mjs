@@ -440,17 +440,6 @@ export async function runJourneys({ page, context, seed, meter, probe, prefix, m
       })
       await click(`Select ${name} layout`, choice, visible(page.locator(result).filter({ visible: true }).first()), {
         frameFeedback: { selector: result },
-        // With the card limit, six desktop Board samples were 29-39 ms. The
-        // 306 ms sample coincided with a store rebuild. Repeat once from List.
-        ...(name === 'Board' && { restoreForFeedbackRetry: async () => {
-          const select = target => mobile ? target.tap({ timeout }) : target.click({ timeout })
-          const list = layouts.getByRole('tab', { name: /^(List|列表)$/ })
-          if (!await list.isVisible()) await select(display)
-          await select(list)
-          await gone(page.locator(board).filter({ visible: true }).first())()
-          await visible(issueRows(page))()
-          if (!await choice.isVisible()) await select(display)
-        } }),
       })
       await page.keyboard.press('Escape')
     }
